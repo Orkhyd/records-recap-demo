@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Records Recap · Interactive Demo</title>
+    <link rel="stylesheet" href="/sidepanel.css" />
+    <link rel="stylesheet" href="/demo.css" />
+  </head>
+  <body>
+    <div class="demo-shell">
+      <section class="demo-stage" id="demo-stage" aria-label="Simulated RYM tab and Telegram bot"></section>
+      <aside class="demo-sidepanel" aria-label="Records Recap browser extension sidepanel">
+        <header>
+          <div><span class="eyebrow">YOUR LISTENING LOG</span><h1>Records Recap<span>●</span></h1></div>
+          <button id="refresh" type="button" title="Refresh queues">↻</button>
+        </header>
+        <nav aria-label="Sections">
+          <button type="button" data-tab="rate" aria-pressed="true">Rate <span id="rate-count">0</span></button>
+          <button type="button" data-tab="listen">Listen <span id="listen-count">0</span></button>
+          <button type="button" data-tab="sync">Sync <span id="sync-count">0</span></button>
+          <button type="button" data-tab="diary">Diary <span id="diary-count">0</span></button>
+          <button type="button" data-tab="settings">Settings</button>
+        </nav>
+        <p id="status" role="status" aria-live="polite">Connecting to your server…</p>
+        <main id="main"></main>
+      </aside>
+    </div>
+    <script type="module" src="/demo.js"></script>
+  </body>
+</html>
