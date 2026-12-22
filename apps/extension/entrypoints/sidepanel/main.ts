@@ -1,18 +1,24 @@
 import {
   buildRymSearchUrl,
-  type DiaryAppendGroup,
-  type DiaryAppendItem,
-  formatScoreSummary,
   HALF_STAR_SCORES,
   type HalfStarScore,
-  type PendingAlbumItem,
-  type RymSyncItem,
   type StatsSummary,
 } from "@records-recap/shared";
 import { browser } from "wxt/browser";
 import { ApiClient } from "../../src/lib/api";
+import { addFinishedToday, type FinishedAlbum, getFinishedToday } from "../../src/lib/finished";
 import type { PageContext, PageMessage, PageResponse } from "../../src/lib/messages";
-import { buildDiaryDateText, diaryReleaseReference, needsDateDivider } from "../../src/lib/rym-dom";
+import {
+  buildListenList,
+  buildQueue,
+  DIARY_YEAR,
+  goesToDiary,
+  heardLabel,
+  type Move,
+  nextMove,
+  type QueueItem,
+} from "../../src/lib/queue";
+import { buildDiaryDateText, diaryReleaseReference } from "../../src/lib/rym-dom";
 import {
   DEFAULT_SETTINGS,
   getSettings,
@@ -20,58 +26,62 @@ import {
   saveSettings,
   validateSettings,
 } from "../../src/lib/settings";
+import { box, checkbox, cover, el, field, icon, keepFocus, TICK } from "./dom";
+import { ratingBar, scoreText } from "./rating-bar";
 import "./style.css";
 
-type Tab = "rate" | "listen" | "sync" | "diary" | "settings";
+const FILTER_FROM = 6;
+const CONTEXT_EVERY_MS = 3000;
+const MESSAGE_FOR_MS = 7000;
+const FINISH_PAUSE_MS = 700;
+
+function required<T extends HTMLElement>(selector: string): T {
+  const node = document.querySelector<T>(selector);
+  if (!node) throw new Error("Sidebar elements missing.");
+  return node;
+}
+
+const mainElement = required("#main");
+const statusElement = required("#status");
+const leftElement = required("#left");
+const checkButton = required<HTMLButtonElement>("#check");
+const settingsButton = required<HTMLButtonElement>("#toggle-settings");
+
 let settings: Settings = { ...DEFAULT_SETTINGS };
 let api = new ApiClient(settings);
-let tab: Tab = "rate";
-let pending: PendingAlbumItem[] = [];
-let relisten: PendingAlbumItem[] = [];
-let sync: RymSyncItem[] = [];
-let groups: DiaryAppendGroup[] = [];
+let view: "queue" | "settings" = "queue";
+let queue: QueueItem[] = [];
+let listed: QueueItem[] = [];
+let finished: FinishedAlbum[] = [];
 let stats: StatsSummary | null = null;
-let lastServerDate: string | null = null;
+let lastDiaryDate: string | null = null;
 let context: PageContext | null = null;
-let contextError = "Open a RYM release or diary in the active tab.";
+let currentKey: string | null = null;
+let finishing: QueueItem | null = null;
+let loaded = false;
+let failure = "";
+let snapshot = "";
 let busy = false;
 let draftArtist = "";
 let draftAlbum = "";
+let draftList = "";
 let listenFilter = "";
-let expandedRateId: number | null = null;
-const choices = new Map<number, HalfStarScore>();
-const notes = new Map<number, string>();
+let messageTimer = 0;
+const open = { add: false, paste: false };
+const scores = new Map<string, HalfStarScore>();
+const notes = new Map<string, string>();
 const blurbs = new Map<string, string>();
-const main = document.querySelector<HTMLElement>("#main");
-const status = document.querySelector<HTMLElement>("#status");
-if (!main || !status) throw new Error("Sidebar elements missing.");
-const mainElement = main;
-const statusElement = status;
+const applied = new Map<string, string>();
+const accepted = new Map<string, string>();
+const prepared = new Set<string>();
 
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  text = "",
-  className = "",
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  node.className = className;
-  return node;
-}
 function announce(text: string, error = false) {
+  window.clearTimeout(messageTimer);
   statusElement.textContent = text;
   statusElement.classList.toggle("error", error);
+  if (text && !error) messageTimer = window.setTimeout(() => announce(""), MESSAGE_FOR_MS);
 }
-function button(
-  text: string,
-  handler: () => Promise<void> | void,
-  primary = false,
-): HTMLButtonElement {
-  const node = el("button", text, primary ? "primary" : "");
-  node.type = "button";
-  node.onclick = () => void perform(handler);
-  return node;
-}
+
 async function perform(handler: () => Promise<void> | void) {
   if (busy) return;
   busy = true;
@@ -85,136 +95,71 @@ async function perform(handler: () => Promise<void> | void) {
     mainElement.removeAttribute("aria-busy");
   }
 }
-function actions(...buttons: HTMLButtonElement[]): HTMLElement {
-  const row = el("div", "", "actions");
-  row.append(...buttons);
-  return row;
+
+function button(
+  text: string,
+  handler: () => Promise<void> | void,
+  kind: "do" | "plain" | "quiet" = "plain",
+): HTMLButtonElement {
+  const node = el("button", text, kind);
+  node.type = "button";
+  node.dataset.focus = `${kind}:${text}`;
+  node.onclick = () => void perform(handler);
+  return node;
 }
-function albumHeader(album: {
-  title: string;
-  artist: string;
-  coverUrl: string | null;
-}): HTMLElement {
-  const row = el("div", "", "album");
-  if (album.coverUrl && /^https:\/\//.test(album.coverUrl)) {
-    const img = el("img", "", "cover");
-    img.src = album.coverUrl;
-    img.alt = "";
-    img.loading = "lazy";
-    img.referrerPolicy = "no-referrer";
-    row.append(img);
-  }
-  const description = el("div");
-  description.append(el("h2", album.title), el("div", album.artist, "muted"));
-  row.append(description);
-  return row;
+
+function current(): QueueItem | null {
+  const all = [...queue, ...listed];
+  return all.find((item) => item.key === currentKey) ?? queue[0] ?? null;
 }
-function field(labelText: string, input: HTMLInputElement | HTMLTextAreaElement): HTMLLabelElement {
-  const label = el("label", labelText);
-  label.append(input);
-  return label;
+
+function waiting(): QueueItem[] {
+  return queue.filter((item) => item.key !== finishing?.key);
 }
+
+function scrollToTop() {
+  mainElement.closest(".panel")?.scrollTo({ top: 0 });
+  document.scrollingElement?.scrollTo({ top: 0 });
+}
+
+function select(item: QueueItem) {
+  currentKey = item.key;
+  render();
+  scrollToTop();
+  mainElement.querySelector<HTMLElement>("#album-title")?.focus({ preventScroll: true });
+  void readContext();
+}
+
+function draftScore(item: QueueItem): HalfStarScore | null {
+  return scores.get(item.key) ?? item.score;
+}
+
+function draftNote(item: QueueItem): string {
+  return notes.get(item.key) ?? item.note ?? "";
+}
+
+function hasDraft(item: QueueItem): boolean {
+  return draftScore(item) !== item.score || draftNote(item).trim() !== (item.note ?? "").trim();
+}
+
 async function page(message: PageMessage): Promise<PageResponse & { ok: true }> {
   const response = (await browser.runtime.sendMessage(message)) as PageResponse | undefined;
   if (!response) throw new Error("Background service unavailable. Reopen the sidebar.");
   if (!response.ok) throw new Error(response.error);
-  if (response.context) context = response.context;
   return response;
 }
+
 async function readContext() {
+  let next: PageContext | null = null;
   try {
-    const response = await page({ type: "GET_PAGE_CONTEXT" });
-    context = response.context ?? null;
-    contextError = "";
-  } catch (error) {
-    context = null;
-    contextError = error instanceof Error ? error.message : "RYM unavailable.";
-  }
-  const target = mainElement.querySelector<HTMLElement>("#page-context");
-  if (target) fillContext(target);
-  const listenTarget = mainElement.querySelector<HTMLElement>("#listen-context");
-  if (listenTarget) fillListenContext(listenTarget);
-  updateDiaryDateState();
+    next = (await page({ type: "GET_PAGE_CONTEXT" })).context ?? null;
+  } catch {}
+  if (JSON.stringify(next) === JSON.stringify(context)) return;
+  context = next;
+  if (view === "queue" && !finishing) render();
 }
-function fillListenContext(target: HTMLElement) {
-  target.replaceChildren();
-  if (context?.kind !== "release") {
-    target.hidden = true;
-    return;
-  }
-  target.hidden = false;
-  const release = context;
-  const label = release.artist ? `${release.artist} — ${release.title}` : release.title;
-  target.append(el("strong", "Open RYM release"), el("p", label));
-  if (release.artist) {
-    target.append(
-      actions(
-        button(
-          "Add to Listen List",
-          async () => {
-            const result = await api.addListen({
-              artist: release.artist ?? "",
-              title: release.title,
-              rymUrl: release.rymUrl,
-              rymReleaseId: release.rymReleaseId,
-              releaseYear: release.releaseYear,
-              releaseType: release.releaseType,
-            });
-            await reload();
-            announce(
-              result.outcome === "added"
-                ? `Added ${release.artist} — ${release.title} to your listen list.`
-                : result.outcome === "alreadyQueued"
-                  ? "Already on your listen list."
-                  : "You already rated this album.",
-            );
-          },
-          true,
-        ),
-      ),
-    );
-  } else {
-    target.append(
-      actions(
-        button("Fill album title", () => {
-          draftAlbum = release.title;
-          const albumInput = mainElement.querySelector<HTMLInputElement>("#listen-album-input");
-          if (albumInput) albumInput.value = draftAlbum;
-          announce("Album title filled. Enter the artist to add it.");
-        }),
-      ),
-    );
-  }
-}
-function fillContext(target: HTMLElement) {
-  target.replaceChildren();
-  if (context?.kind === "release") {
-    target.append(
-      el("strong", "Active RYM release"),
-      el("p", context.title),
-      el(
-        "p",
-        `${context.releaseYear ?? "Year unknown"} · ${context.releaseType} · ID ${context.rymReleaseId ?? "unknown"}`,
-      ),
-      el("p", context.rymUrl),
-    );
-  } else if (context?.kind === "diary") {
-    target.append(
-      el(
-        "strong",
-        context.isLastPage ? "Diary · current last page" : "Diary · navigate to the last page",
-      ),
-      el("p", `Last date divider: ${context.lastDateLabel ?? "none found"}`),
-    );
-  } else target.append(el("p", contextError || "Open the matching RYM release or diary list."));
-}
-function contextBox(): HTMLElement {
-  const box = el("div", "", "context");
-  box.id = "page-context";
-  fillContext(box);
-  return box;
-}
-async function open(url: string) {
+
+async function openRym(url: string) {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -228,67 +173,696 @@ async function open(url: string) {
     throw new Error("Refused to open non-RateYourMusic URL.");
   }
   await browser.tabs.create({ url: parsed.toString() });
-  announce("Opened on RYM. Check the release matches your album.");
 }
+
+function openRelease(item: QueueItem) {
+  return openRym(item.rymUrl ?? buildRymSearchUrl(item.artist, item.title));
+}
+
 async function reload() {
-  const [pendingResult, relistenResult, syncResult, diaryResult, statsResult] = await Promise.all([
+  const results = await Promise.all([
     api.pending(),
     api.relisten(),
     api.syncQueue(),
     api.diaryQueue(),
     api.stats(),
+    getFinishedToday(),
   ]);
-  pending = pendingResult.items;
-  relisten = relistenResult.items;
-  sync = syncResult.items;
-  groups = diaryResult.groups;
-  lastServerDate = diaryResult.lastAppendedDateLabel;
-  stats = statsResult;
-  for (const [id, value] of [
-    ["rate", pending.length],
-    ["listen", relisten.length],
-    ["sync", sync.length],
-    ["diary", groups.reduce((total, group) => total + group.items.length, 0)],
-  ] as const) {
-    const node = document.querySelector(`#${id}-count`);
-    if (node) node.textContent = String(value);
-  }
-  render();
+  const [pending, relisten, sync, diary, summary, today] = results;
+  const next = JSON.stringify(results);
+  const changed = next !== snapshot || !loaded || failure !== "";
+  snapshot = next;
+  queue = buildQueue(pending.items, sync.items, diary.groups);
+  listed = buildListenList(relisten.items);
+  lastDiaryDate = diary.lastAppendedDateLabel;
+  stats = summary;
+  finished = today;
+  loaded = true;
+  failure = "";
+  if (changed) render();
   void browser.runtime.sendMessage({ type: "REFRESH_BADGE" }).catch(() => undefined);
 }
-async function runListScan(allPages: boolean, unratedOnly = false) {
-  announce(
-    allPages
-      ? "Scanning RYM pages (1.4s between pages to stay polite)…"
-      : "Scanning current RYM page…",
+
+async function refreshQuietly() {
+  if (busy || finishing || view !== "queue" || !loaded) return;
+  await reload().catch(() => undefined);
+}
+
+function forget(item: QueueItem) {
+  scores.delete(item.key);
+  notes.delete(item.key);
+  applied.delete(item.key);
+  accepted.delete(item.key);
+  prepared.delete(item.key);
+}
+
+async function finish(item: QueueItem, message: string) {
+  finished = await addFinishedToday(item);
+  finishing = item;
+  forget(item);
+  render();
+  announce(message);
+  await new Promise((resolve) => setTimeout(resolve, FINISH_PAUSE_MS));
+  finishing = null;
+  currentKey = null;
+  snapshot = "";
+  await reload();
+}
+
+async function saveRating(item: QueueItem) {
+  const score = draftScore(item);
+  if (!score) throw new Error("Choose a rating first.");
+  await api.rate(item.albumId, {
+    scoreHalfStars: score,
+    note: draftNote(item).trim() || null,
+  });
+  forget(item);
+  currentKey = `album-${item.albumId}`;
+  snapshot = "";
+  await reload();
+  await readContext();
+}
+
+async function applyStars(item: QueueItem, type: "APPLY_RATING" | "HIGHLIGHT_RATING") {
+  if (!item.score) throw new Error("Save a rating first.");
+  const result = await page({ type, score: item.score });
+  if (type === "APPLY_RATING" && context?.kind === "release") {
+    applied.set(item.key, context.rymUrl);
+    render();
+  }
+  announce(result.message ?? "Check the stars on RateYourMusic.");
+}
+
+async function confirmStars(item: QueueItem) {
+  const confirmed = context?.kind === "release" ? context.rymUrl : null;
+  const release = (await page({ type: "GET_PAGE_CONTEXT" })).context;
+  if (release?.kind !== "release") throw new Error("Go back to the release page to confirm.");
+  if (release.rymUrl !== confirmed) {
+    context = release;
+    render();
+    throw new Error("The open release changed. Check the stars on this page first.");
+  }
+  const result = await api.markSynced(item.albumId, {
+    rymUrl: release.rymUrl,
+    rymReleaseId: release.rymReleaseId,
+    releaseYear: release.releaseYear,
+    releaseType: release.releaseType,
+  });
+  if (!result.queuedForDiary) {
+    await finish(item, `${item.title} is done.`);
+    return;
+  }
+  forget(item);
+  currentKey = `album-${item.albumId}`;
+  snapshot = "";
+  await reload();
+}
+
+async function fillDiary(item: QueueItem, mode: "date" | "release") {
+  if (!item.append) return;
+  const result = await page(
+    mode === "date"
+      ? {
+          type: "PREPARE_DIARY_APPEND",
+          mode,
+          dateLabel: item.append.diaryDateLabel,
+          blurb: blurbs.get(item.append.dateIso) ?? "",
+        }
+      : { type: "PREPARE_DIARY_APPEND", mode, item: item.append },
   );
-  const result = await page({ type: allPages ? "SCAN_ALL_LIST_PAGES" : "SCAN_LIST_PAGE" });
-  const scanned = result.scanned;
-  if (!scanned || scanned.albums.length === 0) {
-    throw new Error(
-      "No releases found on the active RYM tab. Open your RYM list or ratings page first.",
+  if (mode === "release") prepared.add(item.key);
+  render();
+  announce(result.message ?? "Form filled. Check it and submit it on RateYourMusic.");
+  await readContext();
+}
+
+async function confirmDiary(item: QueueItem) {
+  if (!item.append) return;
+  await api.markAppended(item.append.listenId, { diaryDateLabel: item.append.diaryDateLabel });
+  await finish(item, `${item.title} is done.`);
+}
+
+async function copyDiary(item: QueueItem, mode: "date" | "release") {
+  if (!item.append) return;
+  await navigator.clipboard.writeText(
+    mode === "date"
+      ? buildDiaryDateText(item.append.diaryDateLabel, blurbs.get(item.append.dateIso) ?? "")
+      : diaryReleaseReference(item.append),
+  );
+  announce(
+    mode === "date"
+      ? "Date copied. Paste it as a text item on RateYourMusic."
+      : "Release copied. Paste it into the add release form.",
+  );
+}
+
+interface StepLine {
+  title: string;
+  detail: string;
+  action: HTMLButtonElement | null;
+  extras: (HTMLElement | null)[];
+}
+
+function rateLine(item: QueueItem, state: "done" | "now" | "later"): StepLine {
+  const score = draftScore(item);
+  const save = button("Save", () => saveRating(item), "do");
+  save.disabled = !score;
+  save.id = "save-rating";
+  return {
+    title: "Save the rating",
+    detail:
+      state === "done" && item.score
+        ? `${scoreText(item.score)}, kept on your server`
+        : "On your server first",
+    action: state === "now" ? save : null,
+    extras: [],
+  };
+}
+
+function rymLine(item: QueueItem, state: "done" | "now" | "later", move: Move): StepLine {
+  const title = "Put it on RateYourMusic";
+  if (state === "done") {
+    return { title, detail: "Saved on the release page", action: null, extras: [] };
+  }
+  if (state === "later") {
+    return { title, detail: "Fills the stars on the release page", action: null, extras: [] };
+  }
+  const score = item.score ? scoreText(item.score) : "";
+  const same = button("It's already there", () => confirmStars(item), "quiet");
+  if (move === "confirm-rating") {
+    return {
+      title,
+      detail: "Check that the stars were saved",
+      action: button("It's saved", () => confirmStars(item), "do"),
+      extras: [button("Apply again", () => applyStars(item, "APPLY_RATING"), "quiet")],
+    };
+  }
+  if (move === "apply") {
+    return {
+      title,
+      detail: context?.kind === "release" ? `On the page of ${context.title}` : "",
+      action: button(`Apply ${score}`, () => applyStars(item, "APPLY_RATING"), "do"),
+      extras: [
+        button("Show me the star", () => applyStars(item, "HIGHLIGHT_RATING"), "quiet"),
+        same,
+      ],
+    };
+  }
+  const other = context?.kind === "release" ? context : null;
+  return {
+    title,
+    detail: item.rymUrl ? "Opens the release page" : "Opens a search, then pick the release",
+    action: button("Open", () => openRelease(item), "do"),
+    extras: other
+      ? [
+          el("p", `The open page is ${other.title}.`),
+          button(
+            "It's the same album",
+            () => {
+              accepted.set(item.key, other.rymUrl);
+              render();
+            },
+            "quiet",
+          ),
+        ]
+      : [],
+  };
+}
+
+function diaryLine(item: QueueItem, state: "done" | "now" | "later", move: Move): StepLine {
+  const title = `Add it to the ${DIARY_YEAR} diary`;
+  const label = item.append?.diaryDateLabel ?? "";
+  if (state !== "now") {
+    return {
+      title,
+      detail: state === "done" ? `Under ${label}` : "Under the day you finished it",
+      action: null,
+      extras: [],
+    };
+  }
+  const copy = (mode: "date" | "release") => button("Copy", () => copyDiary(item, mode), "quiet");
+  const there = button("It's already there", () => confirmDiary(item), "quiet");
+  switch (move) {
+    case "set-diary":
+      return {
+        title,
+        detail: "Needs the address of your diary list",
+        action: button("Set it", () => show("settings"), "do"),
+        extras: [there],
+      };
+    case "last-page":
+      return {
+        title,
+        detail: "Go to the last page of the list",
+        action: null,
+        extras: [there],
+      };
+    case "add-date": {
+      const blurb = el("textarea");
+      blurb.rows = 1;
+      blurb.placeholder = "A few words about the day, if you like";
+      blurb.dataset.focus = "blurb";
+      blurb.setAttribute("aria-label", "A few words about the day");
+      const day = item.append?.dateIso ?? "";
+      blurb.value = blurbs.get(day) ?? "";
+      blurb.oninput = () => blurbs.set(day, blurb.value);
+      return {
+        title,
+        detail: `${label} isn't in the list yet`,
+        action: button("Add the date", () => fillDiary(item, "date"), "do"),
+        extras: [blurb, copy("date"), there],
+      };
+    }
+    case "add-release":
+      return {
+        title,
+        detail: `Under ${label}`,
+        action: button("Add", () => fillDiary(item, "release"), "do"),
+        extras: [copy("release"), there],
+      };
+    case "confirm-diary":
+      return {
+        title,
+        detail: "Submit the form on RateYourMusic",
+        action: button("It's there", () => confirmDiary(item), "do"),
+        extras: [
+          button("Fill it again", () => fillDiary(item, "release"), "quiet"),
+          copy("release"),
+        ],
+      };
+    default:
+      return {
+        title,
+        detail: lastDiaryDate ? `Under ${label}. Last date: ${lastDiaryDate}` : `Under ${label}`,
+        action: button("Open", () => openRym(settings.diaryListUrl), "do"),
+        extras: [there],
+      };
+  }
+}
+
+function stepList(item: QueueItem): HTMLElement {
+  const done = finishing?.key === item.key;
+  const at = done ? 3 : hasDraft(item) ? 0 : ["rate", "rym", "diary"].indexOf(item.step);
+  const move = nextMove(item, {
+    context,
+    diaryListUrl: settings.diaryListUrl,
+    appliedUrl: applied.get(item.key) ?? null,
+    acceptedUrl: accepted.get(item.key) ?? null,
+    prepared: prepared.has(item.key),
+  });
+  const list = el("ol", "", "steps");
+  const makers = [rateLine, rymLine];
+  if (goesToDiary(item, context)) makers.push(diaryLine);
+  makers.forEach((make, index) => {
+    const ready = index > 0 || draftScore(item) !== null;
+    const state = index < at ? "done" : index === at ? "now" : "later";
+    const line = make(item, state, move);
+    const extras = line.extras.filter((extra) => extra !== null);
+    list.append(
+      box(
+        "li",
+        state === "now" && !ready ? "now waiting" : state,
+        box("span", "pip", state === "done" ? icon(TICK) : null),
+        box(
+          "div",
+          "",
+          el("b", line.title),
+          el("small", line.detail),
+          state === "done" ? el("span", "Done", "sr") : null,
+        ),
+        line.action,
+        extras.length ? box("div", "extras", ...extras) : null,
+      ),
+    );
+  });
+  return list;
+}
+
+function albumCard(item: QueueItem): HTMLElement {
+  const title = el("h2", item.title);
+  title.id = "album-title";
+  title.tabIndex = -1;
+  const note = el("textarea", "", "note");
+  note.rows = 1;
+  note.placeholder = "A quick thought, if you like";
+  note.setAttribute("aria-label", "Note about this album");
+  note.dataset.focus = "note";
+  note.value = draftNote(item);
+  const refreshSteps = () => {
+    card.querySelector(".steps")?.replaceWith(stepList(item));
+  };
+  note.oninput = () => {
+    notes.set(item.key, note.value);
+    refreshSteps();
+  };
+  const card = box(
+    "section",
+    "card",
+    box(
+      "div",
+      "album",
+      cover("card", item),
+      box(
+        "div",
+        "",
+        el("p", heardLabel(item), "heard"),
+        title,
+        el("p", item.releaseYear ? `${item.artist}, ${item.releaseYear}` : item.artist, "by"),
+      ),
+    ),
+    ratingBar(draftScore(item), (score) => {
+      scores.set(item.key, score);
+      refreshSteps();
+    }),
+    note,
+    stepList(item),
+  );
+  if (item.step === "rate") card.append(alsoRow(item));
+  return card;
+}
+
+function alsoRow(item: QueueItem): HTMLElement {
+  if (item.listed) {
+    return box(
+      "div",
+      "also",
+      button("Open on RateYourMusic", () => openRelease(item)),
+      button("Take it off the list", async () => {
+        await api.removeRelisten(item.albumId);
+        forget(item);
+        currentKey = null;
+        await reload();
+        announce(`${item.title} is off your list.`);
+      }),
     );
   }
-  announce(`Sending ${scanned.albums.length} releases to Tower…`);
-  if (unratedOnly) {
-    const queued = await api.importRelistenList({ albums: scanned.albums });
+  return box(
+    "div",
+    "also",
+    button("Hear it again first", async () => {
+      await api.skip(item.albumId, { mode: "snooze" });
+      forget(item);
+      currentKey = null;
+      await reload();
+      announce(`${item.title} moved to your list to hear.`);
+    }),
+    button("Not an album", async () => {
+      await api.skip(item.albumId, { mode: "ignore" });
+      forget(item);
+      currentKey = null;
+      await reload();
+      announce(`${item.title} won't come back.`);
+    }),
+  );
+}
+
+function restCard(): HTMLElement {
+  if (failure) {
+    return box(
+      "section",
+      "card rest",
+      el("h2", "No connection to your server"),
+      el("p", failure),
+      box(
+        "div",
+        "also",
+        button("Try again", start, "do"),
+        button("Settings", () => show("settings")),
+      ),
+    );
+  }
+  if (!loaded) return box("section", "card rest", el("p", "Getting your albums…"));
+  const next = listed[0];
+  return box(
+    "section",
+    "card rest",
+    el("h2", "All caught up"),
+    el(
+      "p",
+      next
+        ? `The next album you finish shows up here. ${next.title} by ${next.artist} is first on your list to hear.`
+        : "The next album you finish shows up here.",
+    ),
+    box("div", "also", button("Check for new albums", checkForAlbums, "do")),
+  );
+}
+
+function albumRow(item: QueueItem, chosen: boolean): HTMLElement {
+  const row = box(
+    "button",
+    "row",
+    cover("row", item),
+    box("span", "", el("b", item.title), el("small", item.artist)),
+    el("em", item.score && !item.listed ? scoreText(item.score) : ""),
+  );
+  row.type = "button";
+  row.dataset.focus = `row:${item.key}`;
+  if (chosen) row.setAttribute("aria-current", "true");
+  row.onclick = () => select(item);
+  return box("li", "", row);
+}
+
+function listRows(chosen: QueueItem | null): HTMLElement[] {
+  const query = listenFilter.trim().toLowerCase();
+  const visible = listed.filter((item) =>
+    `${item.artist} ${item.title}`.toLowerCase().includes(query),
+  );
+  if (!visible.length) return [el("li", "Nothing on your list matches.", "empty")];
+  return visible.map((item) => albumRow(item, item.key === chosen?.key));
+}
+
+function sideLists(): HTMLElement {
+  const chosen = finishing ?? current();
+  const side = el("aside");
+  if (waiting().length) {
+    side.append(
+      el("h3", "To finish"),
+      box("ul", "", ...waiting().map((item) => albumRow(item, item.key === chosen?.key))),
+    );
+  }
+  if (finished.length) {
+    side.append(
+      el("h3", "Done today"),
+      box(
+        "ul",
+        "",
+        ...finished.map((album) =>
+          box(
+            "li",
+            "row",
+            cover("done", album),
+            box("span", "", el("b", album.title), el("small", album.artist)),
+            el("em", album.score ? scoreText(album.score) : ""),
+          ),
+        ),
+      ),
+    );
+  }
+  const add = button(
+    open.add ? "Close" : "Add",
+    () => {
+      open.add = !open.add;
+      render();
+      if (open.add) mainElement.querySelector<HTMLElement>("#listen-artist")?.focus();
+    },
+    "quiet",
+  );
+  add.dataset.focus = "toggle-add";
+  add.setAttribute("aria-expanded", String(open.add));
+  add.setAttribute("aria-label", open.add ? "Close the add form" : "Add an album to hear");
+  side.append(box("div", "head", el("h3", "To hear"), add));
+  if (open.add) side.append(addForm());
+  if (!listed.length) {
+    side.append(el("p", "Albums you want to hear, or hear again, wait here.", "empty"));
+    return side;
+  }
+  const rows = box("ul", "", ...listRows(chosen));
+  if (listed.length >= FILTER_FROM) {
+    const search = el("input");
+    search.type = "search";
+    search.placeholder = "Find an artist or album";
+    search.setAttribute("aria-label", "Find an album on your list");
+    search.dataset.focus = "filter";
+    search.value = listenFilter;
+    search.oninput = () => {
+      listenFilter = search.value;
+      rows.replaceChildren(...listRows(finishing ?? current()));
+    };
+    side.append(search);
+  }
+  side.append(rows);
+  return side;
+}
+
+async function addAlbum(payload: Parameters<ApiClient["addListen"]>[0]): Promise<boolean> {
+  const result = await api.addListen(payload);
+  if (result.outcome === "added") {
+    await reload();
+    announce(`${payload.title} is on your list to hear.`);
+    return true;
+  }
+  announce(
+    result.outcome === "alreadyQueued"
+      ? `${payload.title} is already on your list.`
+      : `You already rated ${payload.title}.`,
+  );
+  return false;
+}
+
+function textInput(
+  id: string,
+  placeholder: string,
+  value: string,
+  onInput: (value: string) => void,
+): HTMLInputElement {
+  const input = el("input");
+  input.id = id;
+  input.type = "text";
+  input.placeholder = placeholder;
+  input.autocomplete = "off";
+  input.dataset.focus = id;
+  input.value = value;
+  input.oninput = () => onInput(input.value);
+  return input;
+}
+
+function openReleaseRow(): HTMLElement | null {
+  if (context?.kind !== "release") return null;
+  const release = context;
+  const artist = release.artist;
+  return box(
+    "div",
+    "open-release",
+    box(
+      "p",
+      "",
+      el("small", "Open on RateYourMusic"),
+      el("b", artist ? `${release.title}, ${artist}` : release.title),
+    ),
+    button(
+      artist ? "Add this one" : "Use its title",
+      async () => {
+        if (!artist) {
+          draftAlbum = release.title;
+          render();
+          return;
+        }
+        await addAlbum({
+          artist,
+          title: release.title,
+          rymUrl: release.rymUrl,
+          rymReleaseId: release.rymReleaseId,
+          releaseYear: release.releaseYear,
+          releaseType: release.releaseType,
+        });
+      },
+      "do",
+    ),
+  );
+}
+
+function addForm(): HTMLElement {
+  const submit = el("button", "Add to the list", "do");
+  submit.type = "submit";
+  const form = box(
+    "form",
+    "",
+    field(
+      "Artist",
+      textInput("listen-artist", "Radiohead", draftArtist, (value) => {
+        draftArtist = value;
+      }),
+    ),
+    field(
+      "Album",
+      textInput("listen-album", "Kid A", draftAlbum, (value) => {
+        draftAlbum = value;
+      }),
+    ),
+    submit,
+  );
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    void perform(async () => {
+      const artist = draftArtist.trim();
+      const title = draftAlbum.trim();
+      if (!artist || !title) throw new Error("Enter both an artist and an album title.");
+      if (!(await addAlbum({ artist, title }))) return;
+      draftArtist = "";
+      draftAlbum = "";
+      render();
+    });
+  };
+
+  const text = el("textarea");
+  text.rows = 4;
+  text.placeholder = "Artist - Album, one per line";
+  text.dataset.focus = "paste-list";
+  text.value = draftList;
+  text.oninput = () => {
+    draftList = text.value;
+  };
+  const file = el("input");
+  file.type = "file";
+  file.accept = ".csv,.txt,text/csv,text/plain";
+  const many = box(
+    "details",
+    "",
+    el("summary", "Add several at once"),
+    field("One album per line", text),
+    field("Or a playlist file", file),
+    box(
+      "div",
+      "also",
+      button("Add these", async () => {
+        const list = draftList.trim() || (await file.files?.[0]?.text()) || "";
+        if (!list.trim()) throw new Error("Paste albums or choose a file first.");
+        const result = await api.importRelisten(list);
+        draftList = "";
+        snapshot = "";
+        await reload();
+        announce(
+          `${result.added} added, ${result.alreadyQueued} already listed, ${result.alreadyHandled} already rated or ignored.`,
+        );
+      }),
+      button("Take the unrated ones from the open RateYourMusic list", () => scanList("unrated")),
+    ),
+  );
+  many.open = open.paste;
+  many.ontoggle = () => {
+    open.paste = many.open;
+  };
+  return box("div", "add", openReleaseRow(), form, many);
+}
+
+async function scanList(mode: "unrated" | "all" | "page") {
+  announce("Reading the open list, one page every 1.4 seconds…");
+  const { scanned } = await page({
+    type: mode === "page" ? "SCAN_LIST_PAGE" : "SCAN_ALL_LIST_PAGES",
+  });
+  if (!scanned?.albums.length) {
+    throw new Error("No releases on the open page. Open your RateYourMusic list or ratings first.");
+  }
+  const early = scanned.stoppedEarly ? " It stopped early, so do the remaining pages by hand." : "";
+  if (mode === "unrated") {
+    const result = await api.importRelistenList({ albums: scanned.albums });
     await reload();
     announce(
-      `${queued.added} unrated added to listen list, ${queued.alreadyQueued} already listed, ${queued.alreadyHandled} rated, ignored or single${scanned.stoppedEarly ? " (scan stopped early)" : ""}.`,
+      `${result.added} added, ${result.alreadyQueued} already listed, ${result.alreadyHandled} rated, ignored or single.${early}`,
     );
     return;
   }
   const summary = await api.importKnownAlbums({ albums: scanned.albums });
   await reload();
-  const note = scanned.stoppedEarly ? " (stopped early — scan remaining pages manually)" : "";
   announce(
-    `Scanned ${scanned.pagesScanned} page(s): ${summary.imported} new, ${summary.updated} updated, ${summary.clearedPending} pending cleared${note}.`,
+    `${scanned.pagesScanned} ${scanned.pagesScanned === 1 ? "page" : "pages"} read: ${summary.imported} new, ${summary.updated} updated, ${summary.clearedPending} taken out of the queue.${early}`,
   );
 }
+
 async function syncTopCharts() {
-  announce("Reading the RYM top 100s and your ratings (1.4s between pages to stay polite)…");
+  announce("Reading the top 100s and your ratings, one page every 1.4 seconds…");
   const { charts: scan } = await page({ type: "SCAN_TOP_CHARTS" });
-  if (!scan) throw new Error("No chart found. Reload the RYM page and try again.");
+  if (!scan) throw new Error("No chart found. Reload the RateYourMusic page and try again.");
   const synced: string[] = [];
   for (const entry of scan.charts) {
     const { stored, rated } = await api.importChart(entry);
@@ -297,624 +871,241 @@ async function syncTopCharts() {
   }
   const note =
     scan.ratings === "signed-out"
-      ? " You're not signed in to RYM, so your ratings weren't checked."
+      ? " You're not signed in there, so your ratings weren't checked."
       : scan.ratings === "partial"
-        ? " Some of your ratings pages couldn't be read. Sync again to finish."
+        ? " Some of your ratings pages couldn't be read. Update again to finish."
         : "";
-  announce(`Synced. ${synced.join(". ")}.${note}`);
+  announce(`${synced.join(". ")}.${note}`);
 }
-function renderRate() {
-  mainElement.append(
-    button("Poll scrobbles now", async () => {
-      const result = await api.poll();
-      await reload();
-      announce(
-        `${result.scrobblesFetched} scrobbles fetched · ${result.completedAlbums} completed albums.`,
-      );
-    }),
+
+async function checkForAlbums() {
+  announce("Looking at your latest scrobbles…");
+  const result = await api.poll();
+  await reload();
+  announce(
+    result.completedAlbums
+      ? `${result.completedAlbums} new ${result.completedAlbums === 1 ? "album" : "albums"} to rate.`
+      : "No new full album yet.",
   );
-  if (!pending.length)
-    mainElement.append(el("p", "All caught up. Completed albums will appear here.", "empty"));
-  renderRatingCards(pending, ["snooze", "ignore"]);
 }
-function buildRatingControls(
-  item: PendingAlbumItem,
-  modes: ("snooze" | "ignore")[],
-  submitLabel = "Rate",
-): HTMLElement[] {
-  const grid = el("div", "", "stars");
-  const submit = button(
-    submitLabel,
-    async () => {
-      const score = choices.get(item.album.id);
-      if (!score) throw new Error("Choose a star rating first.");
-      await api.rate(item.album.id, {
-        scoreHalfStars: score,
-        note: (notes.get(item.album.id) ?? item.rating.note)?.trim() || null,
-      });
-      choices.delete(item.album.id);
-      notes.delete(item.album.id);
-      if (expandedRateId === item.album.id) expandedRateId = null;
-      await reload();
-      announce("Rating saved. Ready in RYM Sync.");
-    },
-    true,
-  );
-  submit.disabled = !choices.has(item.album.id);
-  for (const score of HALF_STAR_SCORES) {
-    const star = button(`${(score / 2).toFixed(1)}★`, () => {
-      choices.set(item.album.id, score);
-      for (const child of grid.children) child.setAttribute("aria-pressed", String(child === star));
-      submit.disabled = false;
+
+async function requestOrigin(rawUrl: string) {
+  try {
+    const parsed = new URL(rawUrl);
+    await browser.permissions?.request?.({
+      origins: [`${parsed.protocol}//${parsed.hostname}/*`],
     });
-    star.setAttribute("aria-label", formatScoreSummary(score));
-    star.setAttribute("aria-pressed", String(choices.get(item.album.id) === score));
-    star.append(el("small", `${score}/10`));
-    grid.append(star);
-  }
-  const note = el("textarea");
-  note.placeholder = "A quick thought, if you like…";
-  note.value = notes.get(item.album.id) ?? item.rating.note ?? "";
-  note.oninput = () => notes.set(item.album.id, note.value);
-  return [
-    grid,
-    field("Note (optional)", note),
-    actions(
-      submit,
-      ...modes.map((mode) =>
-        button(mode === "snooze" ? "Snooze" : "Ignore", async () => {
-          await api.skip(item.album.id, { mode });
-          await reload();
-          announce(mode === "snooze" ? "Moved to your listen list." : "Album ignored.");
-        }),
-      ),
-    ),
-  ];
+  } catch {}
 }
-function renderRatingCards(
-  items: PendingAlbumItem[],
-  modes: ("snooze" | "ignore")[],
-  target: HTMLElement = mainElement,
-) {
-  for (const item of items) {
-    const card = el("article", "", "card");
-    card.append(albumHeader(item.album), ...buildRatingControls(item, modes));
-    target.append(card);
-  }
-}
-function renderListenItems(target: HTMLElement) {
-  target.replaceChildren();
-  if (!relisten.length) {
-    target.append(
-      el("p", "No albums queued yet. Add one above or snooze an album from Rate.", "empty"),
-    );
-    return;
-  }
-  const query = listenFilter.trim().toLowerCase();
-  const visible = query
-    ? relisten.filter(
-        (item) =>
-          item.album.artist.toLowerCase().includes(query) ||
-          item.album.title.toLowerCase().includes(query),
-      )
-    : relisten;
-  if (!visible.length) {
-    target.append(el("p", "No matching albums in your listen list.", "empty"));
-    return;
-  }
-  for (const item of visible) {
-    const card = el("article", "", "card");
-    card.append(albumHeader(item.album));
-    const meta = el("div", "", "meta-row");
-    meta.append(
-      el(
-        "span",
-        item.latestListen ? "Re-listen" : "To listen",
-        item.latestListen ? "pill" : "pill new",
-      ),
-    );
-    if (item.album.releaseYear) meta.append(el("span", String(item.album.releaseYear), "pill"));
-    card.append(meta);
-    const expanded = expandedRateId === item.album.id;
-    card.append(
-      actions(
-        button("Open on RYM", () =>
-          open(item.album.rymUrl ?? buildRymSearchUrl(item.album.artist, item.album.title)),
-        ),
-        button(expanded ? "Hide Rating" : "Rate", () => {
-          expandedRateId = expanded ? null : item.album.id;
-          renderListenItems(target);
-        }),
-        button("Remove", async () => {
-          await api.removeRelisten(item.album.id);
-          if (expandedRateId === item.album.id) expandedRateId = null;
-          await reload();
-          announce(`Removed ${item.album.artist} — ${item.album.title} from listen list.`);
-        }),
-      ),
-    );
-    if (expanded) {
-      const drawer = el("div", "", "rate-drawer");
-      drawer.append(...buildRatingControls(item, [], "Save Rating"));
-      card.append(drawer);
-    }
-    target.append(card);
-  }
-}
-function renderListen() {
-  const quickContext = el("div", "", "context");
-  quickContext.id = "listen-context";
-  fillListenContext(quickContext);
 
-  const form = el("form", "", "card");
-  form.append(
-    el("h3", "Add album to listen to"),
-    el("p", "Added albums join your queue and prompt for a rating once you finish them.", "muted"),
-  );
-  const artistInput = el("input");
-  artistInput.id = "listen-artist-input";
-  artistInput.type = "text";
-  artistInput.placeholder = "e.g. Radiohead";
-  artistInput.autocomplete = "off";
-  artistInput.value = draftArtist;
-  artistInput.oninput = () => {
-    draftArtist = artistInput.value;
+function connectionForm(): HTMLElement {
+  const input = (type: string, value: string, name: string) => {
+    const node = el("input");
+    node.type = type;
+    node.value = value;
+    node.autocomplete = "off";
+    node.dataset.focus = name;
+    return node;
   };
-  const albumInput = el("input");
-  albumInput.id = "listen-album-input";
-  albumInput.type = "text";
-  albumInput.placeholder = "e.g. Kid A";
-  albumInput.autocomplete = "off";
-  albumInput.value = draftAlbum;
-  albumInput.oninput = () => {
-    draftAlbum = albumInput.value;
-  };
-  const addSubmit = el("button", "Add to List", "primary");
-  addSubmit.type = "submit";
-  const submitRow = el("div", "", "actions");
-  submitRow.append(addSubmit);
-  form.append(field("Artist", artistInput), field("Album", albumInput), submitRow);
-  form.onsubmit = (event) => {
-    event.preventDefault();
-    void perform(async () => {
-      const artist = artistInput.value.trim();
-      const title = albumInput.value.trim();
-      if (!artist || !title) throw new Error("Enter both an artist and an album title.");
-      const result = await api.addListen({ artist, title });
-      if (result.outcome === "added") {
-        draftArtist = "";
-        draftAlbum = "";
-        await reload();
-        announce(`Added ${artist} — ${title} to your listen list.`);
-        return;
-      }
-      if (result.outcome === "alreadyQueued") {
-        announce(`${artist} — ${title} is already on your listen list.`);
-        return;
-      }
-      announce(`${artist} — ${title} is already rated.`);
-    });
-  };
-
-  const bulk = el("details", "", "card");
-  const bulkText = el("textarea");
-  bulkText.placeholder = "Artist - Album, one per line";
-  const bulkFile = el("input");
-  bulkFile.type = "file";
-  bulkFile.accept = ".csv,.txt,text/csv,text/plain";
-  bulk.append(
-    el("summary", "Bulk add or import"),
-    el(
-      "p",
-      "Paste Artist - Album lines, upload a playlist CSV, or queue unrated albums from an open RYM list.",
-      "muted",
-    ),
-    field("Albums", bulkText),
-    field("Or a playlist file", bulkFile),
-    actions(
-      button("Import List", async () => {
-        const text = bulkText.value.trim() || (await bulkFile.files?.[0]?.text()) || "";
-        if (!text.trim()) throw new Error("Paste albums or choose a file first.");
-        const result = await api.importRelisten(text);
-        bulkText.value = "";
-        await reload();
-        announce(
-          `${result.added} added, ${result.alreadyQueued} already listed, ${result.alreadyHandled} already rated or ignored.`,
-        );
-      }),
-      button("Queue Unrated from RYM List", () => runListScan(true, true)),
-    ),
-  );
-
-  const chart = el("div", "", "card");
-  chart.append(
-    el("h3", "RYM Top 100s"),
-    el(
-      "p",
-      `Lets the Telegram bot pick an album you haven't heard: /top for all-time, /${new Date().getFullYear()} for this year. Needs an RYM page in the active tab.`,
-      "muted",
-    ),
-    actions(button("Sync RYM Top 100s", syncTopCharts)),
-  );
-
-  const listHeader = el("div", "", "section-header");
-  listHeader.append(el("h3", `Listen list (${relisten.length})`));
-
-  const listContainer = el("div");
-  listContainer.id = "listen-items";
-  renderListenItems(listContainer);
-
-  mainElement.append(quickContext, form, bulk, chart, listHeader);
-  if (relisten.length >= 6) {
-    const search = el("input");
-    search.type = "search";
-    search.placeholder = "Filter by artist or album…";
-    search.value = listenFilter;
-    search.oninput = () => {
-      listenFilter = search.value;
-      renderListenItems(listContainer);
-    };
-    mainElement.append(search);
-  }
-  mainElement.append(listContainer);
-}
-function renderSync() {
-  mainElement.append(
-    contextBox(),
-    el(
-      "p",
-      "Open a release, verify the match, then apply your rating. Mark synced after RYM confirms it saved.",
-      "muted",
-    ),
-  );
-  if (!sync.length) mainElement.append(el("p", "No ratings waiting for RYM.", "empty"));
-  for (const item of sync) {
-    const card = el("article", "", "card");
-    card.append(
-      albumHeader(item.album),
-      el("div", formatScoreSummary(item.rating.scoreHalfStars), "score"),
-    );
-    if (item.rating.note) card.append(el("p", item.rating.note, "note"));
-    const mark = button(
-      "Mark Synced",
-      async () => {
-        const result = await page({ type: "GET_PAGE_CONTEXT" });
-        const release = result.context;
-        if (release?.kind !== "release")
-          throw new Error("Open the matched RYM release before marking synced.");
-        if (confirmedUrl !== release.rymUrl)
-          throw new Error(
-            "The active release changed. Confirm the rating on the current release again.",
-          );
-        await api.markSynced(item.album.id, {
-          rymUrl: release.rymUrl,
-          rymReleaseId: release.rymReleaseId,
-          releaseYear: release.releaseYear,
-          releaseType: release.releaseType,
-        });
-        await reload();
-        announce("Marked synced. Eligible 2026 releases are queued in Diary.");
-      },
-      true,
-    );
-    mark.disabled = true;
-    let confirmedUrl: string | null = null;
-    const confirmation = el("input");
-    confirmation.type = "checkbox";
-    confirmation.onchange = () => {
-      confirmedUrl = confirmation.checked && context?.kind === "release" ? context.rymUrl : null;
-      mark.disabled = !confirmedUrl;
-    };
-    const check = field("I verified this release and RYM saved my rating ", confirmation);
-    card.append(
-      actions(
-        button("Open / Next", () =>
-          open(item.album.rymUrl ?? buildRymSearchUrl(item.album.artist, item.album.title)),
-        ),
-        button("Highlight", async () => {
-          const result = await page({
-            type: "HIGHLIGHT_RATING",
-            score: item.rating.scoreHalfStars,
-          });
-          announce(result.message ?? "Star highlighted.");
-        }),
-        button("Apply Star", async () => {
-          const result = await page({ type: "APPLY_RATING", score: item.rating.scoreHalfStars });
-          announce(result.message ?? "Check RYM saved the rating.");
-        }),
-      ),
-      check,
-      actions(mark),
-    );
-    mainElement.append(card);
-  }
-}
-function diaryIsCorrect(): boolean {
-  if (context?.kind !== "diary" || !settings.diaryListUrl) return false;
-  const listIdentity = (url: string) =>
-    new URL(url).pathname.split("/").filter(Boolean).slice(0, 3).join("/");
-  return listIdentity(context.url) === listIdentity(settings.diaryListUrl);
-}
-function updateDiaryDateState() {
-  for (const target of mainElement.querySelectorAll<HTMLElement>("[data-date-state]")) {
-    const label = target.dataset.dateState;
-    if (!label) continue;
-    const diary = context?.kind === "diary" ? context : null;
-    const present =
-      diaryIsCorrect() && diary?.isLastPage && !needsDateDivider(diary.lastDateLabel, label);
-    target.textContent = present
-      ? "Date divider already at the bottom of the open list."
-      : diaryIsCorrect() && diary?.isLastPage
-        ? "Date divider needed on the open last page."
-        : "Open the configured diary’s last page to check its date divider.";
-    const append = target.parentElement?.querySelector<HTMLButtonElement>("[data-append-date]");
-    if (append) append.disabled = Boolean(present);
-  }
-}
-async function prepareDiary(message: PageMessage) {
-  await readContext();
-  if (!diaryIsCorrect())
-    throw new Error("Open the configured Diary List before preparing an append.");
-  const result = await page(message);
-  announce(result.message ?? "Prepared. Review and submit on RYM.");
-}
-function renderDiaryItem(item: DiaryAppendItem): HTMLElement {
-  const card = el("article", "", "card");
-  card.append(albumHeader(item));
-  const marked = button("Mark Appended", async () => {
-    await api.markAppended(item.listenId, { diaryDateLabel: item.diaryDateLabel });
-    await reload();
-    announce("Listen marked appended.");
-  });
-  marked.disabled = true;
-  const confirm = el("input");
-  confirm.type = "checkbox";
-  confirm.onchange = () => {
-    marked.disabled = !confirm.checked;
-  };
-  card.append(
-    actions(
-      button("Append Release", () =>
-        prepareDiary({ type: "PREPARE_DIARY_APPEND", mode: "release", item }),
-      ),
-      button("Copy Entry", async () => {
-        await navigator.clipboard.writeText(diaryReleaseReference(item));
-        announce("Release reference copied. Paste into RYM’s add release form.");
-      }),
-    ),
-    field("I submitted this release to the diary on RYM ", confirm),
-    actions(marked),
-  );
-  return card;
-}
-function renderDiary() {
-  mainElement.append(
-    contextBox(),
-    actions(
-      button("Open Diary List", async () => {
-        if (!settings.diaryListUrl) throw new Error("Set your Diary List URL in Settings first.");
-        await open(settings.diaryListUrl);
-      }),
-      button("Scan Open List (All Pages)", () => runListScan(true), true),
-      button("Queue Unrated for Re-listen", () => runListScan(true, true)),
-      button("Scan Current Page", () => runListScan(false)),
-    ),
-    el(
-      "p",
-      "Use Scan Open List on page 1 of your RYM diary (or your RYM ratings page) to record already-entered releases so they won't re-prompt. For appending new releases, open the last page and Add item. Queue Unrated for Re-listen scans the open list from this page onward: import your RYM catalog CSV in Settings first, so only unrated albums are queued.",
-      "muted",
-    ),
-  );
-  if (lastServerDate)
-    mainElement.append(el("p", `Last server-confirmed date: ${lastServerDate}`, "muted"));
-  if (!groups.length) mainElement.append(el("p", "No 2026 releases waiting to append.", "empty"));
-  for (const group of groups) {
-    const section = el("section", "", "group");
-    section.append(el("h2", group.diaryDateLabel));
-    const dateState = el("p", "", "muted");
-    dateState.dataset.dateState = group.diaryDateLabel;
-    const blurb = el("textarea");
-    blurb.placeholder = "A few words about the day…";
-    blurb.value = blurbs.get(group.dateIso) ?? "";
-    blurb.oninput = () => blurbs.set(group.dateIso, blurb.value);
-    const appendDate = button("Append Date Divider", () =>
-      prepareDiary({
-        type: "PREPARE_DIARY_APPEND",
-        mode: "date",
-        dateLabel: group.diaryDateLabel,
-        blurb: blurb.value,
-      }),
-    );
-    appendDate.dataset.appendDate = "true";
-    section.append(
-      dateState,
-      field("Day blurb (optional)", blurb),
-      actions(
-        appendDate,
-        button("Copy Date Divider", async () => {
-          await navigator.clipboard.writeText(
-            buildDiaryDateText(group.diaryDateLabel, blurb.value),
-          );
-          announce("Date divider copied. Paste as a text item on RYM.");
-        }),
-      ),
-    );
-    for (const item of group.items) section.append(renderDiaryItem(item));
-    mainElement.append(section);
-  }
-  updateDiaryDateState();
-}
-function renderSettings() {
-  const form = el("form");
-  const inputs: Partial<Record<keyof Settings, HTMLInputElement>> = {};
-  for (const [key, title, type] of [
-    ["serverUrl", "Server URL", "url"],
-    ["apiToken", "API token", "password"],
-    ["diaryListUrl", "2026 Diary List URL", "url"],
-    ["pollMinutes", "Poll interval (minutes)", "number"],
-  ] as const) {
-    const input = el("input");
-    input.type = type;
-    input.value = String(settings[key]);
-    input.autocomplete = "off";
-    if (key === "pollMinutes") {
-      input.min = "1";
-      input.max = "1440";
-    }
-    inputs[key] = input;
-    form.append(field(title, input));
-  }
+  const serverUrl = input("url", settings.serverUrl, "serverUrl");
+  const apiToken = input("password", settings.apiToken, "apiToken");
+  const diaryListUrl = input("url", settings.diaryListUrl, "diaryListUrl");
+  const pollMinutes = input("number", String(settings.pollMinutes), "pollMinutes");
+  pollMinutes.min = "1";
+  pollMinutes.max = "1440";
   const notifications = el("input");
-  notifications.type = "checkbox";
   notifications.checked = settings.desktopNotifications;
-  form.append(field("Desktop notifications ", notifications));
-  const requestOriginPermission = async (rawUrl: string) => {
-    try {
-      const parsed = new URL(rawUrl);
-      await browser.permissions?.request?.({
-        origins: [`${parsed.protocol}//${parsed.hostname}/*`],
-      });
-    } catch {}
-  };
   const save = async () => {
     const next = {
       ...settings,
-      serverUrl: inputs.serverUrl?.value.trim() ?? "",
-      apiToken: inputs.apiToken?.value ?? "",
-      diaryListUrl: inputs.diaryListUrl?.value.trim() ?? "",
-      pollMinutes: Number(inputs.pollMinutes?.value),
+      serverUrl: serverUrl.value.trim(),
+      apiToken: apiToken.value,
+      diaryListUrl: diaryListUrl.value.trim(),
+      pollMinutes: Number(pollMinutes.value),
       desktopNotifications: notifications.checked,
     };
-    await requestOriginPermission(next.serverUrl);
+    await requestOrigin(next.serverUrl);
     await saveSettings(next);
     settings = await getSettings();
     api = new ApiClient(settings);
+    await reload();
+    render();
+    announce("Settings saved.");
   };
+  const test = async () => {
+    const candidate = {
+      ...settings,
+      serverUrl: serverUrl.value.trim(),
+      apiToken: apiToken.value.trim(),
+    };
+    if (!candidate.serverUrl) throw new Error("Enter a server address first.");
+    validateSettings(candidate);
+    announce(`Testing ${candidate.serverUrl}…`);
+    await requestOrigin(candidate.serverUrl);
+    const health = await new ApiClient(candidate).status();
+    const polled = health.lastPolledAt
+      ? new Date(health.lastPolledAt).toLocaleString("en-GB", {
+          dateStyle: "medium",
+          timeStyle: "short",
+        })
+      : "never";
+    announce(`Connected. ${health.counts.pendingCount} to rate, last check ${polled}.`);
+  };
+  const submit = el("button", "Save", "do");
+  submit.type = "submit";
+  const form = box(
+    "form",
+    "",
+    field("Server address", serverUrl),
+    field("API token", apiToken),
+    el("small", "Kept in this browser only."),
+    field(`${DIARY_YEAR} diary list on RateYourMusic`, diaryListUrl),
+    field("Update the badge every (minutes)", pollMinutes),
+    checkbox("Tell me when an album is ready to rate", notifications),
+    box("div", "also", submit, button("Test the connection", test)),
+  );
+  form.noValidate = true;
   form.onsubmit = (event) => {
     event.preventDefault();
+    void perform(save);
   };
-  form.append(
-    actions(
-      button(
-        "Save Settings",
-        async () => {
-          announce("Saving settings…");
-          await save();
-          await reload();
-          announce("Settings saved.");
-        },
-        true,
-      ),
-      button("Test Connection", async () => {
-        const candidateUrl = inputs.serverUrl?.value.trim() ?? "";
-        const candidateToken = inputs.apiToken?.value.trim() ?? "";
-        if (!candidateUrl) throw new Error("Enter a Server URL first.");
-        validateSettings({ ...settings, serverUrl: candidateUrl, apiToken: candidateToken });
-        announce(`Testing ${candidateUrl}…`);
-        await requestOriginPermission(candidateUrl);
-        const probe = new ApiClient({ serverUrl: candidateUrl, apiToken: candidateToken });
-        const health = await probe.status();
-        announce(
-          health.ok
-            ? `Connected · ${health.counts.pendingCount} pending · last poll ${health.lastPolledAt ?? "not yet run"}`
-            : "Server health check failed.",
-        );
-      }),
-    ),
-  );
-  const csvInput = el("input");
-  csvInput.type = "file";
-  csvInput.accept = ".csv,text/csv";
-  const csvCard = el("div", "", "card");
-  csvCard.append(
-    el("h3", "Import RYM Catalog CSV (optional)"),
-    el("p", "Skip all historically rated albums from your RYM profile export.", "muted"),
-    csvInput,
-    actions(
-      button("Import CSV", async () => {
-        const file = csvInput.files?.[0];
-        if (!file) throw new Error("Choose a CSV file first.");
-        announce("Importing RYM CSV…");
-        const text = await file.text();
-        const result = await api.importRymCsv(text);
+  return form;
+}
+
+function catalogueImport(): HTMLElement {
+  const file = el("input");
+  file.type = "file";
+  file.accept = ".csv,text/csv";
+  return box(
+    "section",
+    "",
+    el("h3", "Already rated on RateYourMusic"),
+    el("p", "Import your catalogue export so old ratings never come back as new albums."),
+    field("Catalogue file (CSV)", file),
+    box(
+      "div",
+      "also",
+      button("Import the file", async () => {
+        const chosen = file.files?.[0];
+        if (!chosen) throw new Error("Choose a CSV file first.");
+        announce("Reading the file…");
+        const result = await api.importRymCsv(await chosen.text());
         await reload();
-        announce(`Imported ${result.imported} rated albums (${result.skipped} skipped).`);
+        render();
+        announce(`${result.imported} rated albums imported, ${result.skipped} skipped.`);
       }),
     ),
   );
-  mainElement.append(
-    form,
+}
+
+function ratingSpread(summary: StatsSummary): HTMLElement {
+  const highest = Math.max(1, ...HALF_STAR_SCORES.map((score) => summary.distribution[score] ?? 0));
+  const bars = HALF_STAR_SCORES.map((score) => {
+    const count = summary.distribution[score] ?? 0;
+    const bar = el("i");
+    bar.style.height = `${Math.round((count / highest) * 100)}%`;
+    const column = box("li", "", bar, el("small", score % 2 ? "" : String(score / 2)));
+    column.title = `${count} at ${scoreText(score)}`;
+    column.setAttribute("aria-label", column.title);
+    return column;
+  });
+  const average =
+    summary.averageHalfStars === null
+      ? ""
+      : `, ${(summary.averageHalfStars / 2).toFixed(1)} stars on average`;
+  return box(
+    "section",
+    "",
+    el("h3", "So far"),
     el(
       "p",
-      "The token is stored locally in this browser. Use HTTPS when connecting outside your trusted network.",
-      "muted",
+      `${summary.totalAlbums} albums, ${summary.totalListens} full listens, ${summary.syncedCount} on RateYourMusic${average}.`,
     ),
-    csvCard,
+    box("ul", "spread", ...bars),
   );
-  if (stats) {
-    const grid = el("div", "", "stats");
-    for (const [title, value] of [
-      ["Albums", stats.totalAlbums],
-      ["Listens", stats.totalListens],
-      ["Synced", stats.syncedCount],
-      [
-        "Average stars",
-        stats.averageHalfStars === null ? "—" : (stats.averageHalfStars / 2).toFixed(1),
-      ],
-    ] as const) {
-      const cell = el("div", title);
-      cell.append(el("strong", String(value)));
-      grid.append(cell);
+}
+
+function settingsView(): HTMLElement {
+  return box(
+    "div",
+    "settings",
+    connectionForm(),
+    box(
+      "section",
+      "",
+      el("h3", "Already in your diary"),
+      el(
+        "p",
+        `Open page 1 of your diary, or your ratings page, so albums listed there are not asked again.${lastDiaryDate ? ` Last date added from here: ${lastDiaryDate}.` : ""}`,
+      ),
+      box(
+        "div",
+        "also",
+        button("Read every page", () => scanList("all")),
+        button("Only this page", () => scanList("page")),
+      ),
+    ),
+    catalogueImport(),
+    box(
+      "section",
+      "",
+      el("h3", "Top 100s for the Telegram bot"),
+      el(
+        "p",
+        `/top suggests an unheard album from the all-time chart, /${new Date().getFullYear()} from this year's. Keep a RateYourMusic page open while they update.`,
+      ),
+      box("div", "also", button("Update the top 100s", syncTopCharts)),
+    ),
+    stats ? ratingSpread(stats) : null,
+  );
+}
+
+function show(next: typeof view) {
+  view = next;
+  render();
+  scrollToTop();
+}
+
+function render() {
+  const count = waiting().length;
+  leftElement.textContent = !loaded ? "" : count ? `${count} to finish` : "All caught up";
+  settingsButton.textContent = view === "settings" ? "Back" : "Settings";
+  checkButton.hidden = view === "settings";
+  mainElement.classList.toggle("queue", view === "queue");
+  keepFocus(mainElement, () => {
+    if (view === "settings") {
+      mainElement.replaceChildren(settingsView());
+      return;
     }
-    mainElement.append(grid);
+    const item = finishing ?? (failure ? null : current());
+    mainElement.replaceChildren(item ? albumCard(item) : restCard());
+    if (loaded && !failure) mainElement.append(sideLists());
+  });
+}
+
+async function start() {
+  try {
+    settings = await getSettings();
+    api = new ApiClient(settings);
+    await reload();
+    await readContext();
+  } catch (error) {
+    failure = error instanceof Error ? error.message : "Try again in a moment.";
+    render();
   }
 }
-function render() {
-  mainElement.replaceChildren();
-  for (const node of document.querySelectorAll<HTMLElement>("[data-tab]"))
-    node.setAttribute("aria-pressed", String(node.dataset.tab === tab));
-  ({
-    rate: renderRate,
-    listen: renderListen,
-    sync: renderSync,
-    diary: renderDiary,
-    settings: renderSettings,
-  })[tab]();
-}
-for (const node of document.querySelectorAll<HTMLButtonElement>("[data-tab]")) {
-  node.onclick = () => {
-    tab = node.dataset.tab as Tab;
-    render();
-    void readContext();
-  };
-}
-document.querySelector<HTMLButtonElement>("#refresh")?.addEventListener(
-  "click",
-  () =>
-    void perform(async () => {
-      await reload();
-      await readContext();
-      announce("Queues refreshed.");
-    }),
-);
+
+checkButton.onclick = () => void perform(checkForAlbums);
+settingsButton.onclick = () => show(view === "settings" ? "queue" : "settings");
 browser.tabs.onActivated.addListener(() => {
   void readContext();
 });
 browser.tabs.onUpdated.addListener((_id, changes) => {
   if (changes.status === "complete") void readContext();
 });
+window.addEventListener("focus", () => void refreshQuietly());
 window.setInterval(() => {
-  if (tab === "sync" || tab === "diary" || tab === "listen") void readContext();
-}, 3000);
-void (async () => {
-  try {
-    settings = await getSettings();
-    api = new ApiClient(settings);
-    render();
-    await reload();
-    await readContext();
-    announce("Ready. Your queues are up to date.");
-  } catch (error) {
-    announce(error instanceof Error ? error.message : "Action failed. Try again.", true);
-  }
-})();
+  if (view === "queue" && !document.hidden && !busy) void readContext();
+}, CONTEXT_EVERY_MS);
+render();
+void perform(start);

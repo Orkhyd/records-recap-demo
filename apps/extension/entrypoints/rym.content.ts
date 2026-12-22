@@ -133,7 +133,7 @@ export default defineContentScript({
               applied: message.type === "APPLY_RATING",
               message:
                 message.type === "APPLY_RATING"
-                  ? "Star clicked. Confirm RYM saved the rating before marking synced."
+                  ? "Star clicked. Check that RYM saved it, then confirm here."
                   : "Target star highlighted.",
             };
           }
@@ -155,14 +155,13 @@ export default defineContentScript({
               );
             } else {
               if (needsDateDivider(diary.lastDateLabel, message.item.diaryDateLabel))
-                throw new Error("Append the date divider on RYM before adding this release.");
+                throw new Error("Add the date on RYM before this release.");
               prepareDiaryForm(document, "release", diaryReleaseReference(message.item));
             }
             return {
               ok: true,
               context,
-              message:
-                "Form filled. Review and submit it on RYM, then mark the release appended here.",
+              message: "Form filled. Check it and submit it on RYM.",
             };
           }
           return { ok: false, error: "Unknown action." };

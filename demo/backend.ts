@@ -47,6 +47,7 @@ export function createDemoBackend(
         trackCount: next.trackCount,
         rymUrl: next.rymUrl,
         rymReleaseId: next.rymReleaseId,
+        coverUrl: next.coverUrl,
       });
       repo.recordListen({
         albumId: album.id,

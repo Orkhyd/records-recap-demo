@@ -135,7 +135,7 @@ export function highlightRating(doc: Document, score: HalfStarScore): HTMLElemen
   const target = findRatingTarget(doc, score);
   if (!target)
     throw new Error(
-      "RYM rating widget not recognized. Rate manually on RYM, then use Mark Synced.",
+      "RYM rating widget not recognized. Rate it by hand on RYM, then press “It’s already there”.",
     );
   for (const previous of doc.querySelectorAll<HTMLElement>("[data-records-recap-rating]")) {
     previous.style.outline = previous.dataset.recordsRecapOutline ?? "";
@@ -238,14 +238,14 @@ export function prepareDiaryForm(doc: Document, mode: "date" | "release", text: 
   const field = doc.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
   if (!field || field.disabled || field.readOnly)
     throw new Error(
-      "Open RYM’s Add item form and select the correct text/release mode, or use Copy Entry and paste manually.",
+      "Open RYM’s Add item form and select the correct text/release mode, or press Copy and paste it yourself.",
     );
   const value =
     mode === "release" && /^(?:release_id|item_id)$/.test(field.name)
       ? text.match(/^\[Album(\d+)\]$/)?.[1]
       : text;
   if (!value)
-    throw new Error("This form needs a numeric release ID. Use Copy Entry to search manually.");
+    throw new Error("This form needs a numeric release ID. Press Copy and search for it yourself.");
   field.value = value;
   const EventConstructor = doc.defaultView?.Event ?? Event;
   field.dispatchEvent(new EventConstructor("input", { bubbles: true }));

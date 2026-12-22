@@ -58,6 +58,8 @@ if (!built.success) {
 
 cpSync(join(ROOT, "demo/index.html"), join(OUT, "index.html"));
 cpSync(join(ROOT, "demo/demo.css"), join(OUT, "demo.css"));
+cpSync(join(ROOT, "demo/covers"), join(OUT, "covers"), { recursive: true });
+cpSync(join(ROOT, "apps/extension/public/fonts"), join(OUT, "fonts"), { recursive: true });
 cpSync(join(ROOT, "apps/extension/entrypoints/sidepanel/style.css"), join(OUT, "sidepanel.css"));
 
 const wasm = join(ROOT, "node_modules/sql.js/dist/sql-wasm.wasm");

@@ -3,7 +3,7 @@ import { createDbStore, startDemo } from "./kit/index.ts";
 import { mountDemoStage } from "./stage.ts";
 import { connectDemoBrowserBridge } from "./stubs/wxt-browser.ts";
 
-const STORAGE_KEY = "records-recap-demo:db:v1";
+const STORAGE_KEY = "records-recap-demo:db:v2";
 
 let stageHandle: ReturnType<typeof mountDemoStage> | null = null;
 
@@ -27,7 +27,7 @@ const stageEl = document.getElementById("demo-stage");
 if (stageEl) {
   stageHandle = mountDemoStage(stageEl, repo, {
     refreshSidepanel: () => {
-      document.getElementById("refresh")?.click();
+      window.dispatchEvent(new Event("focus"));
     },
     onPersist: () => {
       store.save(runtime.db.serialize());

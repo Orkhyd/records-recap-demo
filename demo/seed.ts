@@ -9,6 +9,7 @@ export interface IncomingScrobbleAlbum {
   trackCount: number;
   rymUrl: string;
   rymReleaseId: string;
+  coverUrl: string;
 }
 
 export const INCOMING_SCROBBLE_QUEUE: readonly IncomingScrobbleAlbum[] = [
@@ -18,6 +19,7 @@ export const INCOMING_SCROBBLE_QUEUE: readonly IncomingScrobbleAlbum[] = [
     releaseYear: 2026,
     releaseType: "album",
     trackCount: 11,
+    coverUrl: "/covers/glass-harbour.svg",
     rymUrl: "https://rateyourmusic.com/release/album/soraia-vale/glass-harbour/",
     rymReleaseId: "14820911",
   },
@@ -27,6 +29,7 @@ export const INCOMING_SCROBBLE_QUEUE: readonly IncomingScrobbleAlbum[] = [
     releaseYear: 2026,
     releaseType: "ep",
     trackCount: 6,
+    coverUrl: "/covers/subway-nocturnes.svg",
     rymUrl: "https://rateyourmusic.com/release/ep/kojiro-and-the-velvet-static/subway-nocturnes/",
     rymReleaseId: "14820944",
   },
@@ -36,6 +39,7 @@ export const INCOMING_SCROBBLE_QUEUE: readonly IncomingScrobbleAlbum[] = [
     releaseYear: 2025,
     releaseType: "album",
     trackCount: 9,
+    coverUrl: "/covers/winter-telemetry.svg",
     rymUrl: "https://rateyourmusic.com/release/album/maren-solberg/winter-telemetry/",
     rymReleaseId: "14201833",
   },
@@ -45,6 +49,7 @@ export const INCOMING_SCROBBLE_QUEUE: readonly IncomingScrobbleAlbum[] = [
     releaseYear: 2026,
     releaseType: "album",
     trackCount: 10,
+    coverUrl: "/covers/lheure-bleue.svg",
     rymUrl: "https://rateyourmusic.com/release/album/atelier-brume/lheure-bleue/",
     rymReleaseId: "14821002",
   },
@@ -153,13 +158,14 @@ export function seedDemoRepo(repo: Repository): void {
     releaseYear: 2026,
     releaseType: "album",
     trackCount: 10,
+    coverUrl: "/covers/velvet-meridian.svg",
     rymUrl: "https://rateyourmusic.com/release/album/lina-okafor/velvet-meridian/",
     rymReleaseId: "14801122",
   });
   repo.recordListen({
     albumId: pending1.id,
-    startedAt: isoOffset(3),
-    completedAt: isoOffset(2.2),
+    startedAt: isoOffset(47),
+    completedAt: isoOffset(46.2),
     tracksScrobbled: 10,
     completionRatio: 1,
     diaryQueued: true,
@@ -191,6 +197,7 @@ export function seedDemoRepo(repo: Repository): void {
     releaseYear: 2026,
     releaseType: "album",
     trackCount: 9,
+    coverUrl: "/covers/afterimage-suite.svg",
     rymUrl: "https://rateyourmusic.com/release/album/celine-and-the-kinetoscopes/afterimage-suite/",
     rymReleaseId: "14802410",
   });
@@ -229,6 +236,7 @@ export function seedDemoRepo(repo: Repository): void {
     releaseYear: 2026,
     releaseType: "album",
     trackCount: 8,
+    coverUrl: "/covers/driftwood-signals.svg",
     rymUrl: "https://rateyourmusic.com/release/album/haruomi-takahashi/driftwood-signals/",
     rymReleaseId: "14800908",
   });
@@ -261,6 +269,7 @@ export function seedDemoRepo(repo: Repository): void {
     releaseYear: 2026,
     releaseType: "ep",
     trackCount: 5,
+    coverUrl: "/covers/station-nine-tapes.svg",
     rymUrl: "https://rateyourmusic.com/release/ep/mireille-k/station-nine-tapes/",
     rymReleaseId: "14799100",
   });

@@ -7,9 +7,14 @@ export interface DemoBrowserBridge {
 
 const STORAGE_PREFIX = "records-recap-demo:ext:";
 let bridge: DemoBrowserBridge | null = null;
+const activatedListeners = new Set<() => void>();
 
 export function connectDemoBrowserBridge(next: DemoBrowserBridge): void {
   bridge = next;
+}
+
+export function announceDemoTab(): void {
+  for (const listener of activatedListeners) listener();
 }
 
 function readLocal(key: string): unknown {
@@ -53,6 +58,14 @@ export const browser = {
     },
   },
   tabs: {
+    onActivated: {
+      addListener(listener: () => void): void {
+        activatedListeners.add(listener);
+      },
+    },
+    onUpdated: {
+      addListener(_listener: (id: number, changes: { status?: string }) => void): void {},
+    },
     async create(props: { url?: string }): Promise<{ id: number; url?: string }> {
       if (props.url && bridge) {
         await bridge.onOpenTab(props.url);
