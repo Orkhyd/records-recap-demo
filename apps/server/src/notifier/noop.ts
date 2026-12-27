@@ -13,6 +13,8 @@ export class NoopNotifier implements Notifier {
 
   async alert(): Promise<void> {}
 
+  async askRelease(): Promise<void> {}
+
   start(): void {}
 
   async stop(): Promise<void> {}

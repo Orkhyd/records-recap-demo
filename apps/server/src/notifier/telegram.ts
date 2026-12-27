@@ -19,6 +19,8 @@ import {
   OUTBOUND_TIMEOUT_MS,
   timeoutSignal,
 } from "../http.ts";
+import type { LibraryAcquirer } from "../library/acquirer.ts";
+import { type Acquisition, describeLibraryItem } from "../library/store.ts";
 import { type PollResult, STATE_MB_MISSING_PREFIX } from "../poller.ts";
 import { importRelisten } from "../relisten/importer.ts";
 import type { MissingAlbumPrompt, Notifier } from "./types.ts";
@@ -63,7 +65,12 @@ export interface TelegramNotifierOptions {
   onPoll: () => Promise<PollResult>;
   onRelisten?: () => Promise<boolean>;
   onChartDraw?: (chart: ChartKey, excludeId?: number) => Promise<ChartDraw>;
+  getLibrary?: () => Pick<
+    LibraryAcquirer,
+    "request" | "requestAlbum" | "choose" | "cancelChoice" | "list"
+  > | null;
   extensionUrl?: string | null;
+  createPageLink?: (() => string) | null;
   fetch?: FetchLike;
   baseUrl?: string;
   longPollSeconds?: number;
@@ -86,6 +93,11 @@ export const RECHECK_CALLBACK = "p";
 const CHART_NEXT = "tn";
 const CHART_HEARD = "th";
 const CHART_ADD = "ta";
+const CHART_GET = "tg";
+const GET_ALBUM = "g";
+const GET_CHOICE = "gc";
+const GET_CANCEL = "gx";
+const LIBRARY_LINES_LIMIT = 15;
 
 export function formatStars(score: number): string {
   return `${(score / 2).toFixed(1)}★`;
@@ -113,6 +125,7 @@ export function buildRelistenKeyboard(albumId: number): { inline_keyboard: Inlin
     inline_keyboard: [
       ...buildKeyboard(albumId).inline_keyboard.slice(0, 2),
       [
+        { text: "⬇️ Get", callback_data: `${GET_ALBUM}:${albumId}` },
         { text: "Not now", callback_data: `l:${albumId}` },
         { text: "Drop", callback_data: `i:${albumId}` },
       ],
@@ -128,6 +141,7 @@ function buildChartLinks(album: ChartAlbum): InlineButton[] {
   return [
     { text: "RYM", url: album.rymUrl },
     ...(album.spotifyUrl ? [{ text: "Spotify", url: album.spotifyUrl }] : []),
+    { text: "⬇️ Get", callback_data: `${CHART_GET}:${album.id}` },
   ];
 }
 
@@ -305,11 +319,12 @@ export class TelegramNotifier implements Notifier {
     this.repo.setState(STATE_LAST_MESSAGE, String(messageId));
   }
 
-  private async sendText(text: string, replyMarkup?: unknown): Promise<number> {
+  private async sendText(text: string, replyMarkup?: unknown, silent = false): Promise<number> {
     const message = await this.call<{ message_id: number }>("sendMessage", {
       chat_id: this.chatId,
       text,
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+      ...(silent ? { disable_notification: true } : {}),
     });
     return message.message_id;
   }
@@ -321,8 +336,24 @@ export class TelegramNotifier implements Notifier {
     this.rememberMessage(messageId, album.id);
   }
 
-  async alert(text: string): Promise<void> {
-    await this.sendText(text);
+  async alert(text: string, options: { silent?: boolean } = {}): Promise<void> {
+    await this.sendText(text, undefined, options.silent);
+  }
+
+  async askRelease(item: Acquisition, options: { silent?: boolean } = {}): Promise<void> {
+    const choices = item.choices.map((choice, index) => [
+      {
+        text: `${choice.artist} — ${choice.title} (${[choice.type, choice.year].filter(Boolean).join(", ")})`,
+        callback_data: `${GET_CHOICE}:${item.id}:${index}`,
+      },
+    ]);
+    const markup = {
+      inline_keyboard: [
+        ...choices,
+        [{ text: "None of these", callback_data: `${GET_CANCEL}:${item.id}` }],
+      ],
+    };
+    await this.sendText(`🤔 Which one is it?\n${albumLabel(item)}`, markup, options.silent);
   }
 
   async notifyMissingMetadata(item: MissingAlbumPrompt): Promise<void> {
@@ -431,6 +462,15 @@ export class TelegramNotifier implements Notifier {
       await this.recheckMusicBrainz(query);
       return;
     }
+    if (
+      action === CHART_GET ||
+      action === GET_ALBUM ||
+      action === GET_CHOICE ||
+      action === GET_CANCEL
+    ) {
+      await this.handleLibraryCallback(query, action, Number(rawAlbumId), Number(rawScore));
+      return;
+    }
     if (action === CHART_NEXT || action === CHART_HEARD || action === CHART_ADD) {
       await this.handleChartCallback(query, action, Number(rawAlbumId));
       return;
@@ -492,6 +532,71 @@ export class TelegramNotifier implements Notifier {
     }
 
     await this.call("answerCallbackQuery", { callback_query_id: query.id, text: "Unknown action" });
+  }
+
+  private async handleLibraryCallback(
+    query: TelegramCallbackQuery,
+    action: string,
+    id: number,
+    index: number,
+  ): Promise<void> {
+    const answer = (text: string) =>
+      this.call("answerCallbackQuery", { callback_query_id: query.id, text });
+    const library = this.options.getLibrary?.() ?? null;
+    if (!library) {
+      await answer("Navidrome downloads aren't set up");
+      return;
+    }
+    if (action === GET_CHOICE || action === GET_CANCEL) {
+      const item = action === GET_CHOICE ? library.choose(id, index) : null;
+      const cancelled = action === GET_CANCEL && library.cancelChoice(id);
+      const text = item ? "Got it, downloading" : cancelled ? "Cancelled" : "Already handled";
+      await answer(text);
+      if (query.message) {
+        await this.dismissMessage(query.message, text);
+      }
+      return;
+    }
+    const album = !Number.isInteger(id)
+      ? null
+      : action === CHART_GET
+        ? this.repo.getChartAlbum(id)
+        : this.repo.getAlbum(id);
+    if (!album) {
+      await answer("Unknown album");
+      return;
+    }
+    const item =
+      action === CHART_GET
+        ? library.request(album.artist, album.title)
+        : library.requestAlbum(album.id);
+    await answer(`${album.title}: ${describeLibraryItem(item)}`);
+  }
+
+  private async getAlbum(text: string): Promise<void> {
+    const library = this.options.getLibrary?.() ?? null;
+    if (!library) {
+      await this.sendText("Navidrome downloads aren't set up on the server.");
+      return;
+    }
+    if (!text) {
+      const items = library.list();
+      const lines = items
+        .slice(0, LIBRARY_LINES_LIMIT)
+        .map((item) => `• ${albumLabel(item)}: ${describeLibraryItem(item)}`);
+      await this.sendText(
+        lines.length > 0 ? lines.join("\n") : "Send /get Artist - Album to add one to Navidrome.",
+      );
+      return;
+    }
+    const [artist, ...rest] = text.split(/\s+[-–—]\s+/);
+    const title = rest.join(" - ").trim();
+    if (!artist?.trim() || !title) {
+      await this.sendText("Send it like this: /get Artist - Album");
+      return;
+    }
+    const item = library.request(artist.trim(), title);
+    await this.sendText(`⬇️ ${albumLabel(item)}: ${describeLibraryItem(item)}`);
   }
 
   private async handleChartCallback(
@@ -732,6 +837,12 @@ export class TelegramNotifier implements Notifier {
       case "/add":
         await this.addRelisten(text.replace(/^\S+\s*/, ""));
         return;
+      case "/get":
+        await this.getAlbum(text.replace(/^\S+\s*/, "").trim());
+        return;
+      case "/new":
+        await this.sendPageLink();
+        return;
       case "/top":
         await this.sendChartPick("all-time");
         return;
@@ -751,7 +862,7 @@ export class TelegramNotifier implements Notifier {
           return;
         }
         await this.sendText(
-          `Commands: /pending, /relisten, /add Artist - Album, /top, /${new Date().getFullYear()}, /extension, /stats, /poll. Reply to an album with 1-10 or 0.5-5.0.`,
+          `Commands: /pending, /relisten, /add Artist - Album, /get Artist - Album, /new, /top, /${new Date().getFullYear()}, /extension, /stats, /poll. Reply to an album with 1-10 or 0.5-5.0.`,
         );
       }
     }
@@ -766,6 +877,18 @@ export class TelegramNotifier implements Notifier {
     await this.sendText("Open this link in Zen / Firefox to install or update the extension:", {
       inline_keyboard: [[{ text: "Install extension (.xpi)", url }]],
     });
+  }
+
+  private async sendPageLink(): Promise<void> {
+    const url = this.options.createPageLink?.();
+    if (!url) {
+      await this.sendText("The new releases page isn't set up on the server (set PUBLIC_URL).");
+      return;
+    }
+    await this.sendText(
+      "New releases for you. This link signs in one browser and works for 10 minutes. After that, bookmark the page.",
+      { inline_keyboard: [[{ text: "Open new releases", url }]] },
+    );
   }
 
   private async sendPending(): Promise<void> {

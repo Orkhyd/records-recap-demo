@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <title>Records Recap</title>
+  <circle cx="24" cy="24" r="23" fill="#20231e"/>
+  <path d="M6 24A18 18 0 0 1 24 6M42 24A18 18 0 0 1 24 42M11 24A13 13 0 0 1 24 11M37 24A13 13 0 0 1 24 37" stroke="#fff4d9" stroke-width="1.5" fill="none"/>
+  <circle cx="24" cy="24" r="8" fill="#f2542c"/><circle cx="24" cy="24" r="2" fill="#fdf1da"/>
+</svg>

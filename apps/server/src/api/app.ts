@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { join } from "node:path";
 import {
   type AddListenAlbumPayload,
   type ChartAlbumEntry,
@@ -20,12 +21,16 @@ import {
 } from "@records-recap/shared";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { getCookie, setCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 import type { Repository } from "../db/repository.ts";
 import { errorMessage, isHttpUrl } from "../http.ts";
+import type { LibraryAcquirer } from "../library/acquirer.ts";
+import type { Discover } from "../library/discover.ts";
 import type { PollResult } from "../poller.ts";
 import { importRelisten } from "../relisten/importer.ts";
 import { CsvImportError, importRymCsv } from "../rym/csv-importer.ts";
+import { type PageAccess, SESSION_LIFETIME_MS } from "./page-access.ts";
 
 export interface AppDeps {
   repo: Repository;
@@ -35,11 +40,41 @@ export interface AppDeps {
   poller: { pollOnce(): Promise<PollResult> } | null;
   allowedOrigins?: readonly string[];
   extensionXpiPath?: string | null;
+  library?: Pick<LibraryAcquirer, "request" | "list"> | null;
+  discover?: Discover | null;
+  pageAccess?: PageAccess | null;
 }
 
 export const MIN_API_TOKEN_LENGTH = 32;
 export const IMPORT_BODY_LIMIT = 5 * 1024 * 1024;
 export const BODY_LIMIT = 64 * 1024;
+
+const PAGE_COOKIE = "rr_page";
+const PAGE_ROUTES = new Set([
+  "GET /api/discover",
+  "POST /api/discover/hide",
+  "POST /api/library",
+  "POST /api/relisten",
+]);
+const PAGE_FILES: Record<string, { file: string; type: string }> = {
+  "/new": { file: "index.html", type: "text/html; charset=utf-8" },
+  "/new/page.js": { file: "page.js", type: "text/javascript; charset=utf-8" },
+  "/new/page.css": { file: "page.css", type: "text/css; charset=utf-8" },
+  "/new/latin.woff2": { file: "schibsted-grotesk-latin.woff2", type: "font/woff2" },
+  "/new/latin-ext.woff2": { file: "schibsted-grotesk-latin-ext.woff2", type: "font/woff2" },
+};
+const PAGE_POLICY = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "img-src https:",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export function apiTokenProblem(
   apiToken: string | null,
@@ -313,6 +348,16 @@ export function createApp(deps: AppDeps): Hono {
       await next();
       return;
     }
+    const access = deps.pageAccess;
+    if (
+      access &&
+      PAGE_ROUTES.has(`${c.req.method} ${c.req.path}`) &&
+      (c.req.method === "GET" || c.req.header("Origin") === access.origin) &&
+      access.isValid(getCookie(c, PAGE_COOKIE))
+    ) {
+      await next();
+      return;
+    }
     const header = c.req.header("Authorization") ?? "";
     const match = header.match(/^Bearer\s+(.+)$/i);
     if (!match?.[1] || !tokensMatch(match[1].trim(), deps.apiToken)) {
@@ -324,6 +369,60 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/health", (c) => {
     const body: HealthResponse = { ok: true };
     return c.json(body);
+  });
+
+  for (const [path, { file, type }] of Object.entries(PAGE_FILES)) {
+    app.get(path, () => {
+      return new Response(Bun.file(join(import.meta.dir, "..", "page", file)), {
+        headers: {
+          "Content-Type": type,
+          "Content-Security-Policy": PAGE_POLICY,
+          "Referrer-Policy": "no-referrer",
+        },
+      });
+    });
+  }
+
+  app.post("/new/login", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const code = isRecord(body) && typeof body.code === "string" ? body.code : "";
+    const session = deps.pageAccess?.redeem(code) ?? null;
+    if (!session) {
+      return c.json({ error: "This link has expired" }, 401);
+    }
+    setCookie(c, PAGE_COOKIE, session, {
+      path: "/api",
+      httpOnly: true,
+      secure: true,
+      sameSite: "Strict",
+      maxAge: SESSION_LIFETIME_MS / 1000,
+    });
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/discover", async (c) => {
+    if (!deps.discover) {
+      return c.json({ error: "New releases are not configured on the server" }, 503);
+    }
+    return c.json(await deps.discover.list());
+  });
+
+  app.post("/api/discover/hide", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    if (
+      !isRecord(body) ||
+      typeof body.id !== "string" ||
+      !body.id ||
+      body.id.length > 500 ||
+      typeof body.hidden !== "boolean"
+    ) {
+      return c.json({ error: "id and hidden are required" }, 400);
+    }
+    if (!deps.discover) {
+      return c.json({ error: "New releases are not configured on the server" }, 503);
+    }
+    deps.discover.hide(body.id, body.hidden);
+    return c.json({ ok: true });
   });
 
   app.get("/extension/records-recap.xpi", async (c) => {
@@ -454,6 +553,31 @@ export function createApp(deps: AppDeps): Hono {
       return c.json({ error: "Listen not found or already appended" }, 404);
     }
     return c.json({ ok: true });
+  });
+
+  app.get("/api/library", (c) => c.json({ items: deps.library?.list() ?? [] }));
+
+  app.post("/api/library", async (c) => {
+    if (!deps.library) {
+      return c.json({ error: "Navidrome downloads are not configured on the server" }, 503);
+    }
+    const body = await c.req.json().catch(() => null);
+    const payload = parseAddListenBody(body);
+    if (!payload) {
+      return c.json({ error: "artist and title are required" }, 400);
+    }
+    const releaseGroupId = isRecord(body) ? (body.releaseGroupId ?? null) : null;
+    if (
+      releaseGroupId !== null &&
+      !(typeof releaseGroupId === "string" && UUID.test(releaseGroupId))
+    ) {
+      return c.json({ error: "releaseGroupId must be a MusicBrainz id" }, 400);
+    }
+    const item = deps.library.request(payload.artist, payload.title, {
+      releaseGroupId,
+      releaseYear: payload.releaseYear,
+    });
+    return c.json({ state: item.state });
   });
 
   app.post("/api/import/rym-csv", async (c) => {

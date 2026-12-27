@@ -1,4 +1,4 @@
-import { browser } from "wxt/browser";
+import { browser } from "./wxt-browser.ts";
 
 export interface Settings {
   serverUrl: string;

@@ -15,6 +15,11 @@ export interface Config {
   allowedOrigins: string[];
   publicUrl: string | null;
   extensionXpiPath: string | null;
+  lidarrUrl: string | null;
+  lidarrApiKey: string | null;
+  fetcherUrl: string | null;
+  libraryMinScore: number;
+  libraryChartPerWeek: number;
 }
 
 export type Env = Record<string, string | undefined>;
@@ -62,6 +67,11 @@ export function loadConfig(env: Env = process.env): Config {
       .filter(Boolean),
     publicUrl: readString(env, "PUBLIC_URL")?.replace(/\/+$/, "") ?? null,
     extensionXpiPath: readString(env, "EXTENSION_XPI_PATH"),
+    lidarrUrl: readString(env, "LIDARR_URL")?.replace(/\/+$/, "") ?? null,
+    lidarrApiKey: readString(env, "LIDARR_API_KEY"),
+    fetcherUrl: readString(env, "FETCHER_URL")?.replace(/\/+$/, "") ?? null,
+    libraryMinScore: readInt(env, "LIBRARY_MIN_SCORE", 8, 1),
+    libraryChartPerWeek: readInt(env, "LIBRARY_CHART_PER_WEEK", 5, 0),
   };
 }
 

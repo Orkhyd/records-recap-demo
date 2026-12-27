@@ -2,6 +2,7 @@ import type { KnownAlbumEntry } from "@records-recap/shared";
 import { normalizeAlbumKey } from "@records-recap/shared";
 import { browser } from "wxt/browser";
 import { defineContentScript } from "wxt/utils/define-content-script";
+import { mountRymBar } from "../src/bar-ui";
 import { isPageMessage, type PageResponse, type ScannedListResult } from "../src/lib/messages";
 import { scanTopCharts } from "../src/lib/rym-chart";
 import {
@@ -80,6 +81,7 @@ async function fetchRymDocument(url: string): Promise<Document> {
 export default defineContentScript({
   matches: ["https://rateyourmusic.com/*"],
   main() {
+    void mountRymBar(document);
     browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       if (sender.id !== browser.runtime.id || !isPageMessage(message)) return;
       if (message.type === "SCAN_ALL_LIST_PAGES") {

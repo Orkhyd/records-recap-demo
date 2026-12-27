@@ -1,0 +1,236 @@
+@font-face {
+  font-family: "Schibsted Grotesk";
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("/new/latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Schibsted Grotesk";
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("/new/latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  --mark: #b5e88c;
+  --on-mark: #142010;
+  --text: #eef3ea;
+  --dim: #a3ada0;
+  --raised: #1c231c;
+  --line: #2f3a2f;
+  --back: #121712;
+  color-scheme: dark;
+}
+
+*,
+*::before {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--back);
+  color: var(--text);
+  font:
+    16px / 1.4 "Schibsted Grotesk",
+    system-ui,
+    sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--back);
+  border-bottom: 1px solid var(--line);
+  padding: max(12px, env(safe-area-inset-top)) max(16px, calc((100% - 1240px) / 2 + 16px)) 0;
+}
+
+h1 {
+  font-size: 22px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+nav {
+  display: flex;
+  gap: 4px;
+  margin: 4px -10px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  min-height: 44px;
+  padding: 0 14px;
+  cursor: pointer;
+}
+
+nav button {
+  flex: none;
+  color: var(--dim);
+  padding: 0 10px;
+  border-radius: 8px 8px 0 0;
+  border-bottom: 3px solid transparent;
+}
+
+nav button[aria-current="true"] {
+  color: var(--text);
+  font-weight: 650;
+  border-bottom-color: var(--mark);
+}
+
+:is(button, a):focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: -2px;
+}
+
+main {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0 16px 96px;
+}
+
+#note {
+  color: var(--dim);
+  padding: 16px 0 4px;
+  max-width: 60ch;
+}
+
+ul {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  gap: 0 32px;
+}
+
+li {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 14px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+li.plain {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.cover {
+  aspect-ratio: 1;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--raised);
+}
+
+.cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+h2 {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.by {
+  overflow-wrap: anywhere;
+}
+
+.meta,
+.state {
+  color: var(--dim);
+  font-size: 14px;
+}
+
+.meta a {
+  color: inherit;
+  display: inline-block;
+  padding: 6px 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.do {
+  background: var(--mark);
+  color: var(--on-mark);
+  font-weight: 700;
+  padding: 0 20px;
+}
+
+.soft {
+  background: var(--raised);
+}
+
+.quiet {
+  color: var(--dim);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.state.good {
+  color: var(--mark);
+}
+
+@media (hover: hover) {
+  .do:hover:enabled {
+    background: #d2f7b4;
+  }
+
+  .soft:hover:enabled {
+    background: var(--line);
+  }
+
+  .quiet:hover {
+    color: var(--text);
+  }
+}
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  padding: 6px 8px 6px 16px;
+  min-height: 56px;
+  border-radius: 10px;
+  background: #e6eee1;
+  color: #142010;
+}
+
+#toast button {
+  font-weight: 700;
+}
+
+#toast[hidden] {
+  display: none;
+}

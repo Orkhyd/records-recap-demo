@@ -3,16 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Records Recap demo</title>
+    <title>Records Recap · Listening room</title>
+    <meta name="theme-color" content="#f6f3eb" />
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'self'; img-src 'self' data:; font-src 'self'" />
+    <link rel="icon" href="/covers/disc.svg" />
     <link rel="stylesheet" href="/sidepanel.css" />
     <link rel="stylesheet" href="/demo.css" />
   </head>
   <body>
     <div class="demo-shell">
-      <section class="demo-stage" id="demo-stage" aria-label="Pretend web page and Telegram chat"></section>
+      <section class="demo-stage" id="demo-stage" aria-label="Listening room, Telegram and RateYourMusic"></section>
       <section class="demo-sidepanel panel" aria-label="Records Recap side panel">
         <header>
-          <h1>Records Recap</h1>
+          <h1>Rating queue</h1>
           <p id="left"></p>
           <button id="check" type="button" class="quiet" aria-label="Check for new albums" title="Check for new albums"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.8-4.3M16.4 2.6v3.6h-3.6" /></svg></button>
           <button id="toggle-settings" type="button" class="quiet">Settings</button>

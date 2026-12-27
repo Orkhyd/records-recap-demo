@@ -1,5 +1,9 @@
 import type { Repository } from "../apps/server/src/db/repository.ts";
-import type { ChartAlbumEntry, ReleaseType } from "../packages/shared/src/index.ts";
+import {
+  type ChartAlbumEntry,
+  type ReleaseType,
+  stripEditionNoise,
+} from "../packages/shared/src/index.ts";
 
 export interface IncomingScrobbleAlbum {
   rawArtist: string;
@@ -7,6 +11,9 @@ export interface IncomingScrobbleAlbum {
   releaseYear: number;
   releaseType: ReleaseType;
   trackCount: number;
+  source: "Last.fm" | "ListenBrainz";
+  track: string;
+  duration: number;
   rymUrl: string;
   rymReleaseId: string;
   coverUrl: string;
@@ -15,6 +22,9 @@ export interface IncomingScrobbleAlbum {
 export const INCOMING_SCROBBLE_QUEUE: readonly IncomingScrobbleAlbum[] = [
   {
     rawArtist: "Soraia Vale",
+    source: "Last.fm",
+    track: "Breakwater",
+    duration: 258,
     rawTitle: "Glass Harbour (Deluxe Edition)",
     releaseYear: 2026,
     releaseType: "album",
@@ -25,6 +35,9 @@ export const INCOMING_SCROBBLE_QUEUE: readonly IncomingScrobbleAlbum[] = [
   },
   {
     rawArtist: "Kojiro & The Velvet Static",
+    source: "ListenBrainz",
+    track: "Last Train Home",
+    duration: 196,
     rawTitle: "Subway Nocturnes (2026 Remaster)",
     releaseYear: 2026,
     releaseType: "ep",
@@ -35,6 +48,9 @@ export const INCOMING_SCROBBLE_QUEUE: readonly IncomingScrobbleAlbum[] = [
   },
   {
     rawArtist: "Maren Solberg",
+    source: "Last.fm",
+    track: "Ice Fields",
+    duration: 309,
     rawTitle: "Winter Telemetry [Expanded Edition]",
     releaseYear: 2025,
     releaseType: "album",
@@ -45,6 +61,9 @@ export const INCOMING_SCROBBLE_QUEUE: readonly IncomingScrobbleAlbum[] = [
   },
   {
     rawArtist: "Atelier Brume",
+    source: "ListenBrainz",
+    track: "Les phares",
+    duration: 233,
     rawTitle: "L'Heure Bleue (Bonus Track Version)",
     releaseYear: 2026,
     releaseType: "album",
@@ -53,7 +72,48 @@ export const INCOMING_SCROBBLE_QUEUE: readonly IncomingScrobbleAlbum[] = [
     rymUrl: "https://rateyourmusic.com/release/album/atelier-brume/lheure-bleue/",
     rymReleaseId: "14821002",
   },
+  {
+    rawArtist: "Noemi Lark",
+    rawTitle: "Copper & Static",
+    source: "Last.fm",
+    track: "Overtone",
+    duration: 252,
+    releaseYear: 2026,
+    releaseType: "album",
+    trackCount: 8,
+    coverUrl: "/covers/copper-static.svg",
+    rymUrl: "https://rateyourmusic.com/release/album/noemi-lark/copper-and-static/",
+    rymReleaseId: "14811021",
+  },
+  {
+    rawArtist: "Boreal Ensemble",
+    rawTitle: "Stations of Rain",
+    source: "ListenBrainz",
+    track: "Eastbound",
+    duration: 274,
+    releaseYear: 2026,
+    releaseType: "album",
+    trackCount: 12,
+    coverUrl: "/covers/stations-of-rain.svg",
+    rymUrl: "https://rateyourmusic.com/release/album/boreal-ensemble/stations-of-rain/",
+    rymReleaseId: "14811209",
+  },
 ];
+
+export function remainingAlbums(repo: Repository): IncomingScrobbleAlbum[] {
+  return INCOMING_SCROBBLE_QUEUE.filter((record) => {
+    const album = repo.findAlbum(record.rawArtist, stripEditionNoise(record.rawTitle));
+    if (!album) return true;
+    const rating = repo.getRating(album.id);
+    return !repo.getLatestListen(album.id) && (!rating || rating.status === "pending");
+  });
+}
+
+export function nextAlbum(repo: Repository): IncomingScrobbleAlbum | undefined {
+  const available = remainingAlbums(repo);
+  const selected = repo.getState("demo_selection");
+  return available.find((album) => album.rymReleaseId === selected) ?? available[0];
+}
 
 export const ALL_TIME_CHART_SEED: readonly ChartAlbumEntry[] = [
   {
@@ -115,7 +175,7 @@ export const YEAR_2026_CHART_SEED: readonly ChartAlbumEntry[] = [
     releaseType: "album",
     rymUrl: "https://rateyourmusic.com/release/album/noemi-lark/copper-and-static/",
     rymReleaseId: "14811021",
-    coverUrl: null,
+    coverUrl: "/covers/copper-static.svg",
     spotifyUrl: "https://open.spotify.com/search/Noemi%20Lark%20Copper%20Static",
     rated: false,
   },
@@ -127,7 +187,7 @@ export const YEAR_2026_CHART_SEED: readonly ChartAlbumEntry[] = [
     releaseType: "album",
     rymUrl: "https://rateyourmusic.com/release/album/boreal-ensemble/stations-of-rain/",
     rymReleaseId: "14811209",
-    coverUrl: null,
+    coverUrl: "/covers/stations-of-rain.svg",
     spotifyUrl: "https://open.spotify.com/search/Boreal%20Ensemble%20Stations%20of%20Rain",
     rated: false,
   },
@@ -168,7 +228,6 @@ export function seedDemoRepo(repo: Repository): void {
     completedAt: isoOffset(46.2),
     tracksScrobbled: 10,
     completionRatio: 1,
-    diaryQueued: true,
   });
   repo.ensureRating(pending1.id);
 
@@ -187,7 +246,6 @@ export function seedDemoRepo(repo: Repository): void {
     completedAt: isoOffset(6.1),
     tracksScrobbled: 13,
     completionRatio: 0.93,
-    diaryQueued: false,
   });
   repo.ensureRating(pending2.id);
 
@@ -207,7 +265,6 @@ export function seedDemoRepo(repo: Repository): void {
     completedAt: isoOffset(25.1),
     tracksScrobbled: 9,
     completionRatio: 1,
-    diaryQueued: true,
   });
   repo.rateAlbum(sync1.id, 9, "Lush Rhodes chords and crisp percussion throughout side B.");
 
@@ -226,7 +283,6 @@ export function seedDemoRepo(repo: Repository): void {
     completedAt: isoOffset(30.8),
     tracksScrobbled: 21,
     completionRatio: 0.91,
-    diaryQueued: false,
   });
   repo.rateAlbum(sync2.id, 10, "Still unmatched tape-haze atmosphere.");
 
@@ -246,7 +302,6 @@ export function seedDemoRepo(repo: Repository): void {
     completedAt: isoOffset(17.2),
     tracksScrobbled: 8,
     completionRatio: 1,
-    diaryQueued: true,
   });
   repo.rateAlbum(diary1.id, 8, "Warm guitar harmonics and nocturnal pacing.");
   repo.markSynced(
@@ -279,7 +334,6 @@ export function seedDemoRepo(repo: Repository): void {
     completedAt: isoOffset(73.4),
     tracksScrobbled: 5,
     completionRatio: 1,
-    diaryQueued: true,
   });
   repo.rateAlbum(done1.id, 8, "Tight 22-minute midnight EP.");
   repo.markSynced(
@@ -315,6 +369,5 @@ export function seedDemoRepo(repo: Repository): void {
   repo.importChart("all-time", [...ALL_TIME_CHART_SEED]);
   repo.importChart("2026", [...YEAR_2026_CHART_SEED]);
   repo.setState("last_polled_at", isoOffset(0.1));
-  repo.setState("demo_poll_cursor", "0");
   repo.setState("demo_seeded", "1");
 }

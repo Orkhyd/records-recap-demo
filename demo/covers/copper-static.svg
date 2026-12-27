@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <title>Copper &amp; Static</title>
+  <path fill="#f04b26" d="M0 0h240v240H0z"/>
+  <g stroke="#271e18" fill="none" stroke-width="5">
+    <circle cx="80" cy="110" r="112"/><circle cx="80" cy="110" r="102"/>
+    <circle cx="80" cy="110" r="92"/><circle cx="80" cy="110" r="82"/>
+    <circle cx="80" cy="110" r="72"/><circle cx="80" cy="110" r="62"/>
+    <circle cx="80" cy="110" r="52"/><circle cx="80" cy="110" r="42"/>
+    <circle cx="80" cy="110" r="32"/><circle cx="80" cy="110" r="22"/>
+  </g>
+  <path fill="#f5d894" d="m80 110 160-63v126z"/>
+  <text x="224" y="220" text-anchor="end" font-family="sans-serif" fill="#ffe8c5" font-weight="bold" font-size="18">NOEMI LARK</text>
+</svg>

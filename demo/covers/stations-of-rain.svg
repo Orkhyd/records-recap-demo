@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <title>Stations of Rain</title>
+  <defs>
+    <pattern id="rain" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(32)">
+      <path d="M0 0v8" stroke="#101c31" stroke-width="3"/>
+    </pattern>
+  </defs>
+  <path fill="#b9c9fe" d="M0 0h240v240H0z"/>
+  <circle cx="112" cy="112" r="85" fill="#3938af"/>
+  <path fill="#f7deb6" d="M0 124h240v116H0z"/>
+  <path fill="url(#rain)" d="M0 40h240v200H0z"/>
+  <path fill="#101c31" d="M28 220q18-87 60-42t92-20l60-65v147H0z"/>
+  <text x="18" y="22" font-family="serif" font-size="16" font-style="italic" fill="#101c31">Boreal Ensemble</text>
+</svg>

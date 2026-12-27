@@ -1,3 +1,4 @@
+import { box, cover, el, icon } from "../apps/extension/entrypoints/sidepanel/dom.ts";
 import type {
   DiaryContext,
   PageContext,
@@ -15,11 +16,13 @@ import {
   type ReleaseType,
 } from "../packages/shared/src/index.ts";
 import type { DemoPolledAlbum } from "./backend.ts";
-import { ALL_TIME_CHART_SEED, YEAR_2026_CHART_SEED } from "./seed.ts";
+import { createMusic } from "./music.ts";
+import { createPlayer } from "./player.ts";
+import { ALL_TIME_CHART_SEED, nextAlbum, YEAR_2026_CHART_SEED } from "./seed.ts";
 import { DEMO_DIARY_URL } from "./stubs/settings.ts";
 import { announceDemoTab, type DemoBrowserBridge } from "./stubs/wxt-browser.ts";
 
-type StageView = "rym" | "telegram";
+type StageView = "player" | "music" | "rym";
 
 interface DiaryEntry {
   kind: "date" | "release";
@@ -33,6 +36,7 @@ interface TelegramBubble {
   body: string;
   albumId?: number;
   time: string;
+  queueId?: number;
 }
 
 interface RymReleaseView {
@@ -49,7 +53,7 @@ interface RymReleaseView {
 
 type AlbumLike = Pick<
   AlbumRecord,
-  "id" | "artist" | "title" | "releaseYear" | "releaseType" | "rymUrl" | "rymReleaseId" | "coverUrl"
+  "artist" | "title" | "releaseYear" | "releaseType" | "rymUrl" | "rymReleaseId" | "coverUrl"
 >;
 
 function releaseView(album: AlbumLike): RymReleaseView {
@@ -58,8 +62,10 @@ function releaseView(album: AlbumLike): RymReleaseView {
     title: album.title,
     releaseYear: album.releaseYear,
     releaseType: album.releaseType,
-    rymUrl: album.rymUrl ?? `https://rateyourmusic.com/release/album/demo/${album.id}/`,
-    rymReleaseId: album.rymReleaseId ?? String(14800000 + album.id),
+    rymUrl:
+      album.rymUrl ??
+      `https://rateyourmusic.com/release/album/demo/${encodeURIComponent(album.title)}/`,
+    rymReleaseId: album.rymReleaseId,
     coverUrl: album.coverUrl,
     highlightedScore: null,
     appliedScore: null,
@@ -68,17 +74,6 @@ function releaseView(album: AlbumLike): RymReleaseView {
 
 function nowTime(): string {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  text = "",
-  className = "",
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  node.className = className;
-  return node;
 }
 
 export function mountDemoStage(
@@ -93,7 +88,7 @@ export function mountDemoStage(
   notifyDetected: (detected: DemoPolledAlbum) => void;
   render: () => void;
 } {
-  let activeView: StageView = "rym";
+  let activeView: StageView = "player";
   let rymMode: "release" | "diary" = "release";
   let currentRelease: RymReleaseView = {
     artist: "Céline & The Kinetoscopes",
@@ -106,23 +101,68 @@ export function mountDemoStage(
     highlightedScore: null,
     appliedScore: null,
   };
-  let lastDiaryDateLabel = "December 12th";
-  const diaryEntries: DiaryEntry[] = [
-    { kind: "date", text: "December 10th", blurb: "late-night desk rotation" },
-    { kind: "release", text: "Boreal Ensemble — Stations of Rain (2026) [Album]" },
-    { kind: "date", text: "December 12th", blurb: "rain on the skylights" },
+
+  const diaryEntries: DiaryEntry[] = JSON.parse(repo.getState("demo_diary") ?? "null") ?? [
+    { kind: "date", text: "December 10th", blurb: "Late-night desk rotation" },
+    { kind: "release", text: "Orchid Club — Slow Motion (2026) [Album]" },
+    { kind: "date", text: "December 12th", blurb: "Rain on the skylights" },
     { kind: "release", text: "Mireille K. — Station Nine Tapes (2026) [EP]" },
   ];
-
+  let lastDiaryDateLabel = diaryEntries.findLast((entry) => entry.kind === "date")?.text ?? null;
+  const pending = repo.listPending();
+  const latest = Number(repo.getState("demo_latest"));
+  const first = pending.find((item) => item.album.id === latest) ?? pending[0];
   const telegramLog: TelegramBubble[] = [
     {
       sender: "bot",
-      title: "Album finished",
-      body: "Lina Okafor — Velvet Meridian (2026)\n10/10 tracks (100%). Tap a rating, or keep it to hear again.",
-      albumId: repo.listPending()[0]?.album.id,
+      title: first ? "Album finished" : "Caught up",
+      body: first ? "" : "Finish another album to get a rating prompt.",
+      albumId: first?.album.id,
       time: nowTime(),
     },
   ];
+  let messageIndex = 0;
+  let arrival = 0;
+  const player = createPlayer(triggerDemoPoll);
+  const mobile = matchMedia("(max-width: 930px)");
+  const bar = el("nav", "", "stage-bar");
+  bar.setAttribute("aria-label", "Demo sections");
+  const content = el("div", "", "content");
+  root.replaceChildren(bar, content);
+
+  function show(view: StageView) {
+    activeView = view;
+    root.classList.remove("queue-open");
+    render();
+    content.scrollTop = 0;
+    announceDemoTab();
+  }
+
+  const music = createMusic(repo, {
+    play: (album) => {
+      repo.setState("demo_selection", album.rymReleaseId);
+      opts.onPersist();
+      player(album, true);
+      show("player");
+    },
+    open: (album) => {
+      currentRelease = releaseView(album);
+      rymMode = "release";
+      show("rym");
+    },
+    save: () => {
+      opts.onPersist();
+      opts.refreshSidepanel();
+    },
+    more: () => show("music"),
+  });
+
+  function saveDiary() {
+    repo.setState("demo_diary", JSON.stringify(diaryEntries));
+    opts.onPersist();
+    render();
+    content.scrollTop = content.scrollHeight;
+  }
 
   function resolveReleaseFromUrl(url: string): RymReleaseView {
     const clean = url.split("?")[0] ?? url;
@@ -145,6 +185,7 @@ export function mountDemoStage(
   }
 
   function currentPageContext(): PageContext {
+    if (activeView !== "rym") return { kind: "other", url: location.href };
     if (rymMode === "diary") {
       const ctx: DiaryContext = {
         kind: "diary",
@@ -169,40 +210,41 @@ export function mountDemoStage(
   function pushTelegram(bubble: TelegramBubble): void {
     telegramLog.push(bubble);
     if (telegramLog.length > 16) telegramLog.shift();
+    messageIndex = telegramLog.length - 1;
+    arrival = performance.now();
   }
 
   function notifyDetected(detected: DemoPolledAlbum): void {
-    const cleanedNote =
-      detected.rawTitle !== detected.cleanTitle
-        ? `Tagged “${detected.rawTitle}”, saved as “${detected.cleanTitle}”.\n`
-        : "";
     pushTelegram({
       sender: "bot",
       title: "Album finished",
-      body: `${detected.artist} — ${detected.cleanTitle} (${detected.releaseYear})\n${cleanedNote}Tap a rating, or keep it to hear again.`,
+      body: detected.rawTitle !== detected.cleanTitle ? `Tagged “${detected.rawTitle}”` : "",
       albumId: detected.albumId,
       time: nowTime(),
     });
-    render();
+    show("player");
+    if (mobile.matches)
+      content.querySelector(".chat")?.scrollIntoView({ block: "nearest", behavior: "instant" });
   }
 
   async function triggerDemoPoll(): Promise<void> {
-    const res = await fetch("/api/poll", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: "{}",
-    });
-    const data = (await res.json()) as { completedAlbums: number };
-    if (data.completedAlbums === 0) {
+    try {
+      const res = await fetch("/api/poll", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      if (!res.ok) throw new Error();
+      opts.refreshSidepanel();
+    } catch {
       pushTelegram({
         sender: "bot",
-        title: "Nothing new",
-        body: "You have played every sample album. Press Reset at the top to start over.",
+        title: "Couldn’t finish the album",
+        body: "Try the last track again.",
         time: nowTime(),
       });
+      render();
     }
-    opts.refreshSidepanel();
-    render();
   }
 
   async function runTelegramCommand(
@@ -247,7 +289,7 @@ export function mountDemoStage(
     }
     const chartKey = cmd === "/top" ? "all-time" : "2026";
     const chart = repo.listChart(chartKey).filter((entry) => !entry.heard && !entry.rated);
-    const pick = chart[0];
+    const pick = chart.find((entry) => !entry.suggestedAt) ?? chart[0];
     if (!pick) {
       pushTelegram({
         sender: "bot",
@@ -268,6 +310,14 @@ export function mountDemoStage(
     render();
   }
 
+  function applyRating(score: HalfStarScore) {
+    currentRelease.appliedScore = score;
+    currentRelease.highlightedScore = null;
+    repo.setState(`demo_stars_${currentRelease.rymUrl}`, String(score));
+    opts.onPersist();
+    render();
+  }
+
   function starRow(): HTMLElement {
     const row = el("div", "", "web-stars");
     row.setAttribute("role", "group");
@@ -279,9 +329,7 @@ export function mountDemoStage(
       star.classList.toggle("lit", score <= (currentRelease.appliedScore ?? 0));
       star.classList.toggle("outlined", currentRelease.highlightedScore === score);
       star.onclick = () => {
-        currentRelease.appliedScore = score;
-        currentRelease.highlightedScore = null;
-        render();
+        applyRating(score);
       };
       row.append(star);
     }
@@ -291,12 +339,9 @@ export function mountDemoStage(
   function releasePage(): HTMLElement {
     const body = el("div", "", "web-page");
     const head = el("div", "", "web-release");
-    if (currentRelease.coverUrl) {
-      const art = el("img", "", "web-art");
-      art.src = currentRelease.coverUrl;
-      art.alt = "";
-      head.append(art);
-    } else head.append(el("div", currentRelease.title, "web-art web-art-blank"));
+    const saved = Number(repo.getState(`demo_stars_${currentRelease.rymUrl}`));
+    currentRelease.appliedScore = HALF_STAR_SCORES.find((value) => value === saved) ?? null;
+    head.append(box("div", "web-art", cover("release", currentRelease)));
     const info = el("div");
     info.append(
       el("h2", currentRelease.title),
@@ -307,8 +352,12 @@ export function mountDemoStage(
         "web-dim",
       ),
     );
-    head.append(info);
     const applied = currentRelease.appliedScore;
+    const stars = el("span", "★★★★★", "web-score");
+    stars.setAttribute("aria-hidden", "true");
+    stars.style.setProperty("--score", `${(applied ?? 0) * 10}%`);
+    info.append(stars);
+    head.append(info);
     const highlighted = currentRelease.highlightedScore;
     body.append(
       head,
@@ -326,9 +375,9 @@ export function mountDemoStage(
     const albums = [...repo.listRymSyncQueue(), ...repo.listPending()].map((item) => item.album);
     const others = albums.filter((album) => album.rymUrl !== currentRelease.rymUrl).slice(0, 4);
     if (others.length) {
-      const links = el("p", "Other pages to visit: ", "web-others");
+      const links = el("div", "", "web-others");
       for (const album of others) {
-        const link = el("button", album.title, "web-link");
+        const link = box("button", "web-link", cover("other", album), el("span", album.title));
         link.type = "button";
         link.onclick = () => {
           currentRelease = releaseView(album);
@@ -337,7 +386,7 @@ export function mountDemoStage(
         };
         links.append(link);
       }
-      body.append(links);
+      body.append(el("h3", "In your queue"), links);
     }
     return body;
   }
@@ -361,7 +410,7 @@ export function mountDemoStage(
   function renderRymStage(): HTMLElement {
     const wrap = el("section", "", "web");
     const bar = el("div", "", "web-bar");
-    bar.append(el("code", rymMode === "diary" ? DEMO_DIARY_URL : currentRelease.rymUrl));
+    bar.append(el("strong", "RateYourMusic"));
     for (const [mode, label] of [
       ["release", "Release"],
       ["diary", "Diary list"],
@@ -380,100 +429,176 @@ export function mountDemoStage(
     return wrap;
   }
 
-  async function answerTelegram(path: string, payload: unknown, said: string): Promise<void> {
-    await fetch(path, {
+  async function answerTelegram(
+    path: string,
+    payload: unknown,
+    said: string,
+    queueId?: number,
+  ): Promise<void> {
+    const res = await fetch(path, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
     });
-    pushTelegram({ sender: "user", title: "You", body: said, time: nowTime() });
+    pushTelegram({
+      sender: "user",
+      title: res.ok ? "You" : "Already handled",
+      queueId: res.ok ? queueId : undefined,
+      body: res.ok ? said : "Try /pending to see what’s left.",
+      time: nowTime(),
+    });
     opts.refreshSidepanel();
     render();
   }
 
   function renderTelegramStage(): HTMLElement {
-    const wrap = el("section", "", "chat");
-    wrap.append(el("strong", "Records Recap bot", "chat-head"));
-    const feed = el("div", "", "chat-feed");
-    for (const bubble of telegramLog) {
-      const message = el("div", "", `chat-message ${bubble.sender}`);
-      if (bubble.sender === "bot") message.append(el("strong", bubble.title));
-      message.append(el("p", bubble.body), el("time", bubble.time));
-      const pending = bubble.albumId === undefined ? null : repo.getPendingItem(bubble.albumId);
-      if (pending) {
-        const { id, title } = pending.album;
-        const keyboard = el("div", "", "chat-keys");
-        for (const score of HALF_STAR_SCORES.filter((value) => value >= 6)) {
-          const key = el("button", (score / 2).toFixed(1));
-          key.type = "button";
-          key.onclick = () =>
-            void answerTelegram(
-              `/api/albums/${id}/rate`,
-              { scoreHalfStars: score, note: null },
-              `${title}: ${formatScoreSummary(score)}`,
-            );
-          keyboard.append(key);
-        }
-        const later = el("button", "Hear it again first");
-        later.type = "button";
-        later.onclick = () =>
-          void answerTelegram(
-            `/api/albums/${id}/skip`,
-            { mode: "snooze" },
-            `${title}: hear it again first`,
-          );
-        keyboard.append(later);
-        message.append(keyboard);
-      }
-      feed.append(message);
-    }
+    const plane = icon("M1 6 13 1 11 13 6 9 10 5 5 8Z", 18);
+    const heading = box(
+      "div",
+      "section-head",
+      box("span", "plane", plane),
+      el("h3", "Telegram"),
+      el("span", "Records Recap bot", "bot-name"),
+    );
     const commands = el("div", "", "chat-commands");
-    for (const command of ["/pending", "/relisten", "/top", "/2026"] as const) {
-      const key = el("button", command);
-      key.type = "button";
-      key.onclick = () => void runTelegramCommand(command);
+    for (const cmd of ["/pending", "/relisten", "/top", "/2026"] as const) {
+      const key = el("button", cmd);
+      key.onclick = () => void runTelegramCommand(cmd);
       commands.append(key);
     }
-    wrap.append(feed, commands);
-    queueMicrotask(() => {
-      feed.scrollTop = feed.scrollHeight;
-    });
+    heading.append(commands);
+    const message = telegramLog[messageIndex] as TelegramBubble;
+    const card = el("div", "", "message");
+    card.setAttribute("role", "status");
+    if (arrival && performance.now() - arrival < 200) {
+      card.classList.add("arrived");
+    }
+    const item = message.albumId ? repo.getPendingItem(message.albumId) : null;
+    const pending = item?.rating.status === "pending" && !item.rating.snoozedUntil;
+    const text = el("div", "", "message-text");
+    const header = box("div", "message-head", text, el("time", message.time));
+    if (item) {
+      const { album, latestListen, rating } = item;
+      const title = pending
+        ? "Album finished"
+        : rating.scoreHalfStars
+          ? formatScoreSummary(rating.scoreHalfStars)
+          : "Set aside";
+      const count = latestListen?.tracksScrobbled ?? 0;
+      const meta = count && album.trackCount ? ` · ${count}/${album.trackCount} tracks` : "";
+      text.append(
+        el("strong", `${title} · ${album.title}`),
+        el("p", album.artist + (album.releaseYear ? ` (${album.releaseYear})` : "") + meta),
+      );
+      if (message.body.startsWith("Tagged")) text.append(el("small", message.body));
+      header.prepend(cover("chat", album));
+    } else {
+      text.append(el("strong", message.title), el("p", message.body));
+    }
+    if (message.queueId && repo.getRating(message.queueId)?.status === "rated") {
+      const open = el("button", "Open in queue", "later");
+      open.onclick = () => {
+        if (mobile.matches) {
+          root.classList.add("queue-open");
+          render();
+        }
+        document
+          .querySelector<HTMLButtonElement>(`[data-focus="row:album-${message.queueId}"]`)
+          ?.click();
+      };
+      header.insertBefore(open, header.lastChild);
+    }
+    card.append(header);
+    if (item && pending) {
+      const { id, title } = item.album;
+      const keys = el("div", "", "chat-keys");
+      for (const score of HALF_STAR_SCORES) {
+        const label = (score / 2).toFixed(1);
+        const key = el("button", label);
+        key.append(el("span", "★", "star"));
+        key.setAttribute("aria-label", `Rate ${title} ${label} stars`);
+        key.onclick = () =>
+          void answerTelegram(
+            `/api/albums/${id}/rate`,
+            { scoreHalfStars: score, note: null },
+            `${title} · ${formatScoreSummary(score)} · Ready to sync`,
+            id,
+          );
+        keys.append(key);
+      }
+      const later = el("button", "Hear it again first", "snooze");
+      later.onclick = () =>
+        void answerTelegram(
+          `/api/albums/${id}/skip`,
+          { mode: "snooze" },
+          `${title} · Saved to Listen again`,
+        );
+      header.insertBefore(later, header.lastChild);
+      card.append(keys);
+    }
+    const wrap = box("section", "chat", heading, card);
+    if (telegramLog.length > 1) {
+      const history = el("div", "", "history");
+      for (const [delta, label] of [
+        [-1, "Earlier"],
+        [1, "Newer"],
+      ] as const) {
+        const key = el("button", label);
+        key.disabled = !telegramLog[messageIndex + delta];
+        key.onclick = () => {
+          messageIndex += delta;
+          render();
+        };
+        history.append(key);
+      }
+      card.append(history);
+    }
     return wrap;
   }
 
   function render(): void {
-    const bar = el("div", "", "stage-bar");
-    for (const [name, label] of [
-      ["rym", "RateYourMusic page"],
-      ["telegram", "Telegram bot"],
+    const brand = el("strong", "Records Recap", "brand");
+    const tabs = el("div", "", "tabs");
+    const queueOpen = mobile.matches && root.classList.contains("queue-open");
+    for (const [view, label] of [
+      ["player", "Player"],
+      ["music", "Music"],
+      ["rym", "RateYourMusic"],
+      ["queue", "Queue"],
     ] as const) {
-      const tab = el("button", label, "stage-tab");
-      tab.type = "button";
-      tab.setAttribute("aria-pressed", String(activeView === name));
+      const tab = el("button", label, `tab ${view}-tab`);
+      tab.setAttribute("aria-pressed", String(queueOpen ? view === "queue" : view === activeView));
       tab.onclick = () => {
-        activeView = name;
-        render();
+        if (view === "queue") {
+          root.classList.add("queue-open");
+          render();
+        } else show(view);
       };
-      bar.append(tab);
+      tabs.append(tab);
     }
-    const play = el("button", "Finish another album", "stage-play");
-    play.type = "button";
-    play.onclick = () => void triggerDemoPoll();
-    bar.append(play);
-    root.replaceChildren(bar, activeView === "rym" ? renderRymStage() : renderTelegramStage());
+    bar.replaceChildren(brand, tabs);
+    const wrap = el("div", "", "paper");
+    if (activeView === "player")
+      wrap.append(player(nextAlbum(repo)), renderTelegramStage(), music.shelf());
+    if (activeView === "music") wrap.append(music.library());
+    if (activeView === "rym") wrap.append(renderRymStage());
+    content.replaceChildren(wrap);
   }
+
+  mobile.onchange = () => {
+    root.classList.remove("queue-open");
+    render();
+  };
 
   const bridge: DemoBrowserBridge = {
     async onOpenTab(url: string): Promise<void> {
-      activeView = "rym";
       if (/\/lists?\//.test(url)) {
         rymMode = "diary";
       } else {
         rymMode = "release";
         currentRelease = resolveReleaseFromUrl(url);
       }
-      render();
-      announceDemoTab();
+      show("rym");
     },
     async onMessage(message: PageMessage | { type: "REFRESH_BADGE" }): Promise<PageResponse> {
       if (message.type === "REFRESH_BADGE") {
@@ -484,6 +609,7 @@ export function mountDemoStage(
         return { ok: true, context: currentPageContext() };
       }
       if (message.type === "HIGHLIGHT_RATING") {
+        root.classList.remove("queue-open");
         activeView = "rym";
         rymMode = "release";
         currentRelease.highlightedScore = message.score;
@@ -494,11 +620,10 @@ export function mountDemoStage(
         };
       }
       if (message.type === "APPLY_RATING") {
+        root.classList.remove("queue-open");
         activeView = "rym";
         rymMode = "release";
-        currentRelease.highlightedScore = null;
-        currentRelease.appliedScore = message.score;
-        render();
+        applyRating(message.score);
         return {
           ok: true,
           applied: true,
@@ -506,6 +631,7 @@ export function mountDemoStage(
         };
       }
       if (message.type === "PREPARE_DIARY_APPEND") {
+        root.classList.remove("queue-open");
         activeView = "rym";
         rymMode = "diary";
         if (message.mode === "date") {
@@ -515,7 +641,7 @@ export function mountDemoStage(
             text: message.dateLabel,
             blurb: message.blurb.trim() || undefined,
           });
-          render();
+          saveDiary();
           return {
             ok: true,
             message: `${message.dateLabel} is at the bottom of the list.`,
@@ -525,7 +651,7 @@ export function mountDemoStage(
           kind: "release",
           text: `${message.item.artist} — ${message.item.title} (${message.item.releaseYear ?? 2026})`,
         });
-        render();
+        saveDiary();
         return {
           ok: true,
           message: `${message.item.title} is at the bottom of the list. Check it, then confirm.`,

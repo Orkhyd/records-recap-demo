@@ -77,6 +77,29 @@ CREATE TABLE IF NOT EXISTS chart_albums (
   UNIQUE (chart, rym_url)
 );
 
+CREATE TABLE IF NOT EXISTS acquisitions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  album_id INTEGER NOT NULL UNIQUE REFERENCES albums (id) ON DELETE CASCADE,
+  reason TEXT NOT NULL,
+  state TEXT NOT NULL,
+  choices TEXT NOT NULL DEFAULT '[]',
+  release_group_id TEXT,
+  lidarr_album_id INTEGER,
+  folder TEXT,
+  copy_source TEXT,
+  complete_at INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  due_at INTEGER NOT NULL DEFAULT 0,
+  state_since INTEGER NOT NULL,
+  requested_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS hidden_albums (
+  album_key TEXT PRIMARY KEY,
+  hidden_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sync_state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL

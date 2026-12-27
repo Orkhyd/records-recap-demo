@@ -1,5 +1,6 @@
 import { type ReleaseType, stripEditionNoise } from "@records-recap/shared";
 import { defaultFetch, type FetchLike, isHttpUrl, timeoutSignal } from "../http.ts";
+import type { ReleaseGroup } from "../library/store.ts";
 
 export interface MusicBrainzRelease {
   mbid: string | null;
@@ -27,12 +28,17 @@ interface RawRelease {
   "track-count"?: number;
   "artist-credit"?: Array<{ name?: string; artist?: { name?: string } }>;
   media?: Array<{ "track-count"?: number }>;
-  "release-group"?: {
-    id?: string;
-    "first-release-date"?: string;
-    "primary-type"?: string;
-    "secondary-types"?: string[];
-  };
+  "release-group"?: RawReleaseGroup;
+}
+
+interface RawReleaseGroup {
+  id?: string;
+  title?: string;
+  score?: number;
+  "artist-credit"?: Array<{ name?: string; joinphrase?: string }>;
+  "first-release-date"?: string;
+  "primary-type"?: string;
+  "secondary-types"?: string[];
 }
 
 interface RawUrlLookup {
@@ -111,6 +117,21 @@ function mapReleaseType(primary: string | undefined, secondary: string[]): Relea
     default:
       return "other";
   }
+}
+
+function toReleaseGroup(raw: RawReleaseGroup | undefined): ReleaseGroup | null {
+  if (!raw?.id || !raw.title) {
+    return null;
+  }
+  return {
+    id: raw.id,
+    title: raw.title,
+    artist: (raw["artist-credit"] ?? [])
+      .map((credit) => `${credit.name ?? ""}${credit.joinphrase ?? ""}`)
+      .join(""),
+    year: parseYear(raw["first-release-date"]),
+    type: raw["primary-type"] ?? null,
+  };
 }
 
 function parseRetryAfterMs(header: string | null): number {
@@ -233,6 +254,34 @@ export class MusicBrainzClient {
         : null,
       ...(single ? { isSingle: true } : {}),
     };
+  }
+
+  async getReleaseGroup(releaseMbid: string): Promise<ReleaseGroup | null> {
+    const url = new URL(`${this.baseUrl}/release/${encodeURIComponent(releaseMbid)}`);
+    url.searchParams.set("inc", "release-groups+artist-credits");
+    url.searchParams.set("fmt", "json");
+    const release = await this.requestJson<RawRelease>(url, true);
+    return toReleaseGroup(release?.["release-group"]);
+  }
+
+  async searchReleaseGroups(artist: string, title: string): Promise<ReleaseGroup[]> {
+    for (const candidate of releaseTitleCandidates(title)) {
+      const url = new URL(`${this.baseUrl}/release-group/`);
+      url.searchParams.set(
+        "query",
+        `releasegroup:"${escapeLucene(candidate)}" AND artist:(${fuzzyArtistTerms(artist) || `"${escapeLucene(artist)}"`})`,
+      );
+      url.searchParams.set("fmt", "json");
+      url.searchParams.set("limit", "10");
+      const body = await this.requestJson<{ "release-groups"?: RawReleaseGroup[] }>(url);
+      const found = (body?.["release-groups"] ?? [])
+        .filter((group) => (group.score ?? 0) >= 60)
+        .flatMap((group) => toReleaseGroup(group) ?? []);
+      if (found.length > 0) {
+        return found;
+      }
+    }
+    return [];
   }
 
   private async searchReleases(query: string): Promise<RawRelease[]> {

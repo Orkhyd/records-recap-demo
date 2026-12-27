@@ -1,1 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><title>Glass Harbour</title><rect width="200" height="200" fill="#0f7c86"/><circle cx="138" cy="62" r="34" fill="#ffd15c"/><path d="M-10 96Q50 84 100 96T210 96V210H-10Z" fill="#3fb3ae" opacity="0.55"/><path d="M-10 109Q50 105 100 109T210 109V210H-10Z" fill="#0b5a68" opacity="0.6000000000000001"/><path d="M-10 122Q50 110 100 122T210 122V210H-10Z" fill="#3fb3ae" opacity="0.65"/><path d="M-10 135Q50 131 100 135T210 135V210H-10Z" fill="#0b5a68" opacity="0.7000000000000001"/><path d="M-10 148Q50 136 100 148T210 148V210H-10Z" fill="#3fb3ae" opacity="0.75"/><path d="M-10 161Q50 157 100 161T210 161V210H-10Z" fill="#0b5a68" opacity="0.8"/><path d="M-10 174Q50 162 100 174T210 174V210H-10Z" fill="#3fb3ae" opacity="0.8500000000000001"/><path d="M-10 187Q50 183 100 187T210 187V210H-10Z" fill="#0b5a68" opacity="0.9000000000000001"/><path d="M-10 200Q50 188 100 200T210 200V210H-10Z" fill="#3fb3ae" opacity="0.9500000000000001"/><path d="M52 100 84 34v66zM90 100V48l26 52z" fill="#eafaf4"/><path d="M42 104h82l-14 14H56z" fill="#e2523a"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <title>Glass Harbour by Soraia Vale</title>
+  <defs>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".57" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#f8e6bf"/><stop offset="1" stop-color="#f7b578"/>
+    </linearGradient>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop stop-color="#46958b"/><stop offset="1" stop-color="#063d46"/>
+    </linearGradient>
+    <path id="gull" d="M0 0q11-3 16 4q6-10 19-9q-13 3-18 15Q10 1 0 0"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h600v600H0z"/>
+  <circle cx="372" cy="248" r="151" fill="#ef4724"/>
+  <g fill="#153e3d" font-family="Helvetica,Arial,sans-serif">
+    <text x="32" y="45" font-size="21" font-weight="bold" letter-spacing="5">SORAIA VALE</text>
+    <text x="30" y="113" font-family="Georgia,serif" font-size="72" font-style="italic" letter-spacing="-4">Glass Harbour</text>
+    <text x="564" y="44" text-anchor="end" font-size="14" letter-spacing="2">STEREO</text>
+    <use href="#gull" transform="translate(121 207) rotate(9) scale(.8)"/>
+    <use href="#gull" transform="translate(160 178) rotate(-8)"/>
+    <use href="#gull" transform="translate(103 159) scale(.5)"/>
+  </g>
+  <path fill="#fbe8bf" d="m145 260 111-5 25-6 22 3 14-4 19 6 80 4-99 3zm259-46 88-5 34-4 35 4 39-2v7z"/>
+  <path fill="#508276" d="m0 217 49 15 44 31 32 7 110 45 37 2 49 20 80-9 60-29 30-7 74-46 35-5v120H0z"/>
+  <path fill="#15565a" d="m0 241 74 40 95 27 61 24 61 11 105 3 59-18 48-5 34-21 63-28v95H0z"/>
+  <path fill="#082f37" d="m0 268 78 35 42 21 51 9 40 13 102 9 131-9 83-21 25-11 48-12v76H0z"/>
+  <path fill="url(#sea)" d="M0 354h600v246H0z"/>
+  <path fill="#ffe4ab" d="M0 355h600l-201 4 89 3-128 3 34 3-117 1 36-4-86-3 76-3zm261 22 145-4 40 2-98 5 35 4-94 1 29-5zm17 19 77-5 71 3-72 4zm20 12 86-5 31 2-54 4 84 2-125 5zm18 22 75-7 62 4-86 2 17 4-62 1zm-49 14 114-5 13 3-40 4zm94 10 110-5-45 5zm-99 17 128-7 17 4-98 5zm37 22 148-9-33 8zm-48 31 102-11 87 2-80 5z"/>
+  <path fill="none" stroke="#90c3a6" stroke-width="3" d="m0 373 162-4m-90 15 168 1m-15-16h38m-122 34 118-2m192-23 117-6m-68 17h100M7 419l198-8m253-3 95-5M91 438l163-6m192 12 153-9M50 463l226-8m195 22 135-7m-574 31 200-14m-52 28 106-11m169 15 105-9M17 548l221-14m85 14 129-5"/>
+  <path fill="#fff0ca" d="m199 277-65 120h65zm7 34v86h38q-27-33-38-86"/>
+  <path fill="#0b2529" d="M201 267h3v140h-3zm-80 136h136l-24 13h-91zm23 19 96-3-50 9zm10 13 59-4-32 8z"/>
+  <path fill="#0b292c" d="M0 434l29 9 22 24 37 10 32 28 20 3 24 21 57 12 22 15 58 13 76-4 60-23 40-7 35-20 23 1 41-29 24-7v120H0z"/>
+  <path fill="#fff1cd" d="M31 563h120v3H31zm0 7h90v1H31z"/>
+  <text fill="#fff1cd" x="565" y="571" font-family="monospace" text-anchor="end" font-size="15" letter-spacing="2">SV–011</text>
+  <path filter="url(#grain)" opacity=".37" style="mix-blend-mode:overlay" d="M0 0h600v600H0z"/>
+  <path filter="url(#grain)" opacity=".12" style="mix-blend-mode:multiply" d="M0 0h600v600H0z"/>
+</svg>

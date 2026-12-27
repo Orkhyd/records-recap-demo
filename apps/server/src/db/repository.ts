@@ -183,6 +183,11 @@ export class Repository {
     return row ? toAlbum(row) : null;
   }
 
+  findAlbum(artist: string, title: string): AlbumRecord | null {
+    const row = this.findMatchingAlbumRow(artist, title);
+    return row ? toAlbum(row) : null;
+  }
+
   getAlbumDurationSec(id: number): number | null {
     return (
       this.getRow<{ duration_sec: number | null }>(
@@ -633,6 +638,16 @@ export class Repository {
     });
   }
 
+  listBest(year: number, minScore: number): AlbumRecord[] {
+    return this.allRows<AlbumRow>(
+      `SELECT a.* FROM albums a JOIN ratings r ON r.album_id = a.id
+       WHERE a.release_year = ? AND r.score_half_stars >= ? AND r.status IN ('rated', 'synced')
+       ORDER BY r.score_half_stars DESC, r.rated_at DESC`,
+      year,
+      minScore,
+    ).map(toAlbum);
+  }
+
   listRelisten(dueAtMs?: number): PendingAlbumItem[] {
     const rows = this.allRows<RatingRow>(
       `SELECT * FROM ratings WHERE status = 'pending' AND snoozed_until IS NOT NULL
@@ -837,6 +852,26 @@ export class Repository {
     }
     const status = this.getRating(row.id)?.status ?? "pending";
     return status !== "pending" || this.getLatestListen(row.id) !== null;
+  }
+
+  listHiddenAlbums(): Set<string> {
+    return new Set(
+      this.allRows<{ album_key: string }>("SELECT album_key FROM hidden_albums").map(
+        (row) => row.album_key,
+      ),
+    );
+  }
+
+  setAlbumHidden(albumKey: string, hidden: boolean): void {
+    if (hidden) {
+      this.exec(
+        "INSERT OR IGNORE INTO hidden_albums (album_key, hidden_at) VALUES (?, ?)",
+        albumKey,
+        this.nowIso(),
+      );
+    } else {
+      this.exec("DELETE FROM hidden_albums WHERE album_key = ?", albumKey);
+    }
   }
 
   getLatestCompletion(): number | null {

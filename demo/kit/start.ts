@@ -1,4 +1,4 @@
-import { mountDemoBanner } from "./banner.ts";
+import { type BannerOptions, mountDemoBanner } from "./banner.ts";
 import { type DemoHandler, type FetchTarget, installFetchBridge } from "./fetch-bridge.ts";
 import { withPersistence } from "./persist.ts";
 import { Database, type DatabaseOptions, initSqlite } from "./sqlite.ts";
@@ -14,6 +14,7 @@ export interface StartDemoOptions {
   getStorage?: () => Storage | null;
   target?: FetchTarget;
   doc?: Document;
+  banner?: Omit<BannerOptions, "onReset" | "doc">;
   reload?: () => void;
 }
 
@@ -54,6 +55,6 @@ export async function startDemo(options: StartDemoOptions): Promise<DemoRuntime>
     store.clear();
     (options.reload ?? (() => globalThis.location.reload()))();
   };
-  mountDemoBanner({ onReset: reset, doc: options.doc });
+  mountDemoBanner({ ...options.banner, onReset: reset, doc: options.doc });
   return { db, reset };
 }

@@ -5,7 +5,7 @@ import { applySchema } from "../apps/server/src/db/schema.ts";
 import { stripEditionNoise } from "../packages/shared/src/index.ts";
 import type { DemoHandler } from "./kit/fetch-bridge.ts";
 import type { Database } from "./kit/sqlite.ts";
-import { INCOMING_SCROBBLE_QUEUE, seedDemoRepo } from "./seed.ts";
+import { nextAlbum, seedDemoRepo } from "./seed.ts";
 
 export interface DemoPolledAlbum {
   artist: string;
@@ -31,8 +31,7 @@ export function createDemoBackend(
 
   const poller = {
     async pollOnce() {
-      const cursor = Number(repo.getState("demo_poll_cursor") ?? "0");
-      const next = INCOMING_SCROBBLE_QUEUE[cursor];
+      const next = nextAlbum(repo);
       const now = new Date().toISOString();
       repo.setState("last_polled_at", now);
       if (!next) {
@@ -55,10 +54,13 @@ export function createDemoBackend(
         completedAt: now,
         tracksScrobbled: next.trackCount,
         completionRatio: 1,
-        diaryQueued: next.releaseYear === 2026 && next.releaseType !== "other",
       });
       repo.ensureRating(album.id);
-      repo.setState("demo_poll_cursor", String(cursor + 1));
+      repo.finishRelisten(album.id);
+      repo.setState("demo_latest", String(album.id));
+      for (const entry of repo.listChart("2026")) {
+        if (entry.rymUrl === album.rymUrl) repo.markChartHeard(entry.id);
+      }
       opts.onAlbumDetected?.({
         artist: album.artist,
         rawTitle: next.rawTitle,

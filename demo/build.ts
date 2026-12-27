@@ -20,6 +20,9 @@ const demoAliases: BunPlugin = {
     build.onResolve({ filter: /^bun:sqlite$/ }, () => ({
       path: join(ROOT, "demo/kit/sqlite.ts"),
     }));
+    build.onResolve({ filter: /^\.\/page-access\.ts$/ }, () => ({
+      path: join(ROOT, "demo/stubs/page-access.ts"),
+    }));
     build.onResolve({ filter: /^node:crypto$/ }, () => ({
       path: join(ROOT, "demo/stubs/node-crypto.ts"),
     }));

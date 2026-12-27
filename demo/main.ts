@@ -9,6 +9,27 @@ let stageHandle: ReturnType<typeof mountDemoStage> | null = null;
 
 const runtime = await startDemo({
   storageKey: STORAGE_KEY,
+  banner: {
+    appName: "Records Recap",
+    tagline: "Track full albums, rate in Telegram and sync to RateYourMusic.",
+    accent: "#df4926",
+    tone: "light",
+    repoUrl: "https://github.com/Orkhyd/records-recap-demo",
+    tips: [
+      "Finish the last track in the simulated player to get a Telegram nudge.",
+      "Tap a score from 0.5★ to 5.0★ or save the album for another listen.",
+      "Pick a rated album in the queue, apply its stars on RateYourMusic and add 2026 releases to the Listener’s Diary.",
+      "Open Music to try the weekly Recommended mix and save picks from the RYM Top 100.",
+    ],
+  },
+  reload: () => {
+    try {
+      for (const key of ["settings", "finishedToday"])
+        localStorage.removeItem(`records-recap-demo:ext:${key}`);
+    } finally {
+      location.reload();
+    }
+  },
   wasmUrl: "/sql-wasm.wasm",
   prepare: prepareDemoDb,
   createHandler: (db) => {

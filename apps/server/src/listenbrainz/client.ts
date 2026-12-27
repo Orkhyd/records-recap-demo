@@ -1,6 +1,8 @@
 import type { AlbumPlays } from "../chart/picker.ts";
 import { defaultFetch, type FetchLike, isHttpUrl, timeoutSignal } from "../http.ts";
 import type { LastfmTrack, RecentTracksResult } from "../lastfm/client.ts";
+import type { FreshRelease } from "../library/discover.ts";
+import type { WeeklyExploration } from "../library/weekly-mix.ts";
 
 export interface ListenBrainzClientOptions {
   username: string;
@@ -61,6 +63,37 @@ interface RawAlbumStatsPayload {
   };
 }
 
+interface RawFreshReleases {
+  payload?: {
+    releases?: Array<{
+      artist_credit_name?: string | null;
+      release_name?: string | null;
+      release_date?: string | null;
+      release_group_mbid?: string | null;
+      release_group_primary_type?: string | null;
+      release_group_secondary_type?: string | null;
+      caa_release_mbid?: string | null;
+      confidence?: number | null;
+    }>;
+  };
+}
+
+interface RawPlaylist {
+  playlist?: {
+    title?: string;
+    date?: string;
+    identifier?: string;
+    track?: Array<{
+      title?: string;
+      creator?: string;
+      album?: string;
+      duration?: number | null;
+      identifier?: string[] | string;
+    }>;
+  };
+}
+
+const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/;
 const MAX_PAGE_SIZE = 1000;
 
 function coverFromMapping(mapping: RawTrackMetadata["mbid_mapping"]): string | null {
@@ -149,11 +182,10 @@ export class ListenBrainzClient {
   private async request<T>(
     path: string,
     params: Record<string, string>,
-    scope: "user" | "stats/user" = "user",
+    scope: "user" | "stats/user" | "playlist" = "user",
   ): Promise<T> {
-    const url = new URL(
-      `${this.baseUrl}/1/${scope}/${encodeURIComponent(this.options.username)}/${path}`,
-    );
+    const owner = scope === "playlist" ? "" : `${encodeURIComponent(this.options.username)}/`;
+    const url = new URL(`${this.baseUrl}/1/${scope}/${owner}${path}`);
     for (const [key, value] of Object.entries(params)) {
       url.searchParams.set(key, value);
     }
@@ -200,6 +232,69 @@ export class ListenBrainzClient {
         ? [{ artist: group.artist_name?.trim() ?? "", title, plays: group.listen_count ?? 0 }]
         : [];
     });
+  }
+
+  async getFreshReleases(): Promise<FreshRelease[]> {
+    const body = await this.request<RawFreshReleases>("fresh_releases", {
+      past: "true",
+      future: "true",
+      days: "30",
+    });
+    return (body.payload?.releases ?? []).flatMap((raw) => {
+      const artist = raw.artist_credit_name?.trim();
+      const title = raw.release_name?.trim();
+      const date = raw.release_date ?? "";
+      if (!artist || !title || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return [];
+      }
+      return [
+        {
+          artist,
+          title,
+          date,
+          type: raw.release_group_primary_type ?? null,
+          extraType: raw.release_group_secondary_type ?? null,
+          releaseGroupId: raw.release_group_mbid ?? null,
+          coverUrl: raw.caa_release_mbid
+            ? `https://coverartarchive.org/release/${encodeURIComponent(raw.caa_release_mbid)}/front-250`
+            : null,
+          confidence: raw.confidence ?? 0,
+        },
+      ];
+    });
+  }
+
+  async getWeeklyExploration(): Promise<WeeklyExploration | null> {
+    const created = await this.request<{ playlists?: RawPlaylist[] }>("playlists/createdfor", {
+      count: "25",
+    });
+    const latest = (created.playlists ?? [])
+      .flatMap(({ playlist }) => {
+        const id = playlist?.identifier?.match(UUID)?.[0];
+        const week = playlist?.title?.match(/^Weekly Exploration .*(\d{4}-\d{2}-\d{2})/)?.[1];
+        return id && week ? [{ id, week }] : [];
+      })
+      .sort((a, b) => b.week.localeCompare(a.week))[0];
+    if (!latest) {
+      return null;
+    }
+    const body = await this.request<RawPlaylist>(latest.id, {}, "playlist");
+    const tracks = (body.playlist?.track ?? []).flatMap((raw) => {
+      const artist = raw.creator?.trim();
+      const title = raw.title?.trim();
+      return artist && title
+        ? [
+            {
+              artist,
+              title,
+              album: raw.album?.trim() || title,
+              lengthSec: raw.duration ? raw.duration / 1000 : null,
+              recordingId: [raw.identifier ?? []].flat()[0]?.match(UUID)?.[0] ?? null,
+            },
+          ]
+        : [];
+    });
+    return { week: latest.week, tracks };
   }
 
   async getListensAfter(minTs: number | null): Promise<LastfmTrack[]> {

@@ -2,6 +2,7 @@ import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import { ApiClient } from "../src/lib/api";
 import { isPageMessage, type PageResponse } from "../src/lib/messages";
+import { type BarMessage, type BarReply, isBarMessage } from "../src/lib/rym-bar";
 import { getSettings } from "../src/lib/settings";
 
 const ALARM = "records-recap-poll";
@@ -53,6 +54,21 @@ export default defineBackground(() => {
     }
   }
 
+  async function answerBar(message: BarMessage): Promise<BarReply> {
+    try {
+      const api = new ApiClient(await getSettings());
+      if (message.type === "BAR_QUEUE") return { ok: true, items: (await api.syncQueue()).items };
+      if (message.type === "BAR_GET") {
+        return { ok: true, state: (await api.getAlbum(message.artist, message.title)).state };
+      }
+      await api.markSynced(message.albumId, message.payload);
+      void refresh();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "Server unavailable." };
+    }
+  }
+
   async function configure() {
     const settings = await getSettings();
     await browser.alarms.create(ALARM, {
@@ -87,7 +103,12 @@ export default defineBackground(() => {
     void browser.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
   }
   browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
-    if (sender.id !== browser.runtime.id || sender.tab) return;
+    if (sender.id !== browser.runtime.id) return;
+    if (sender.tab) {
+      if (!sender.url?.startsWith("https://rateyourmusic.com/") || !isBarMessage(message)) return;
+      void answerBar(message).then(sendResponse);
+      return true;
+    }
     if (
       typeof message === "object" &&
       message !== null &&

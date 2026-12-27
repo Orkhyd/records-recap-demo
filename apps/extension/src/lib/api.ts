@@ -144,6 +144,9 @@ export class ApiClient {
   importChart(payload: ImportChartPayload) {
     return this.request<ImportChartResponse>("/api/import/rym-chart", payload, 60000);
   }
+  getAlbum(artist: string, title: string) {
+    return this.request<{ state: string }>("/api/library", { artist, title });
+  }
   importRymCsv(csv: string) {
     return this.request<{ imported: number; skipped: number }>(
       "/api/import/rym-csv",
